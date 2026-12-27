@@ -95,6 +95,114 @@
   /* axisX(g, axis, y, keepLine, pad): bottom axis at y (d3 axis already given its ticks); no tick marks; the domain line is removed unless keepLine (then class axl). axisY(g, axis, x): left axis at x, always with the axl line. */
   const axisX = (g, ax, y, keepLine, pad) => { const a = g.append('g').attr('class', 'ax').attr('transform', 'translate(0,' + y + ')').call(ax.tickSize(0).tickPadding(pad == null ? 8 : pad)); const d = a.select('.domain'); if (keepLine) d.attr('class', 'axl'); else d.remove(); return a; };
   const axisY = (g, ax, x) => { const a = g.append('g').attr('class', 'ax').attr('transform', 'translate(' + x + ',0)').call(ax.tickSize(0).tickPadding(8)); a.select('.domain').attr('class', 'axl'); return a; };
+/* 18_lineup_model.js: Saved positional assignments and starting lineup. */
+  const lineupKey = 'club-lineup:' + META.club;
+  const playerId = r => r.id || r.name;
+  const canMoveGroup = (r, group) => GROUPS.includes(group) && (group === 'GK') === (r.grp === 'GK');
+  const savedLineup = store.get(lineupKey) || {};
+  const automaticXI = rows => {
+    const byMinutes = rows.slice().sort((a, b) => b.min - a.min || a.name.localeCompare(b.name));
+    return byMinutes.filter(r => r.grp === 'GK').slice(0, 1)
+      .concat(byMinutes.filter(r => r.grp !== 'GK').slice(0, 10));
+  };
+  const validXI = rows => rows.length === 11 && rows.filter(r => r.grp === 'GK').length === 1;
+  const manualXI = CLUB.filter(r => Array.isArray(savedLineup.starters) && savedLineup.starters.includes(playerId(r)));
+  const hasManualXI = validXI(manualXI);
+  const garFields = { gs: 'score', gc: 'create', gp: 'prevent', gg: 'gk' };
+  const roundGar = x => Math.round(x * 1e6) / 1e6;
+
+  function lineupTeamRows() {
+    const starters = hasManualXI ? manualXI : automaticXI(CLUB);
+    return META.teams.map(t => {
+      const xs = t.club ? starters : null;
+      const xi = xs ? Object.fromEntries(Object.keys(garFields).map(k => [k, d3.sum(xs, r => r[k])])) : t.xi;
+      if (!xi) return null;
+      return { team: t.team, club: t.club, n: xs ? xs.length : xi.n,
+        total: xs ? d3.sum(xs, r => r.gar) : xi.gar, gs: xi.gs, gc: xi.gc, gp: xi.gp, gg: xi.gg,
+        lineup: xs && hasManualXI ? 'Chosen lineup' : 'Estimated lineup' };
+    }).filter(Boolean);
+  }
+
+  function applyPositionGroups() {
+    const moves = CLUB.flatMap(r => {
+      const group = savedLineup.groups?.[playerId(r)];
+      if (!canMoveGroup(r, group) || group === r.grp) return [];
+      return [{ r, from: r.grp, to: group }];
+    });
+    if (!moves.length) return;
+    const team = META.teams.find(t => t.club);
+    const history = META.trends;
+    const minutes = history.minutes || {};
+    const historyTotals = history.points.map((_, i) => d3.sum(Object.values(minutes), ms => ms[i]));
+    moves.forEach(({ r, from, to }) => {
+      const oldRep = META.repl[from], newRep = META.repl[to], weight = r.min / 90;
+      for (const [key, field] of Object.entries(garFields)) {
+        const change = oldRep[field] - newRep[field];
+        team.gcomp[from][key] -= r[key] * weight;
+        team.rep[key] -= change * weight;
+        team[key] += change * weight;
+        r[key] = roundGar(r[key] + change);
+        team.gcomp[to][key] += r[key] * weight;
+      }
+      team.groups[from] -= r.cum;
+      const change = oldRep.total - newRep.total;
+      r.gar = roundGar(r.gar + change);
+      r.cum = roundGar(r.gar * weight);
+      team.groups[to] += r.cum;
+      team.total += change * weight;
+      r.exportGroup = from;
+      r.grp = to;
+      r.pos = to;
+      r.rp = false;
+      const series = history.players.find(p => p.name === r.name);
+      if (series) {
+        series.grp = to;
+        series.gar = series.gar.map(x => x == null ? null : roundGar(x + change));
+      }
+      (minutes[r.name] || []).forEach((m, i) => {
+        if (historyTotals[i] && history.club[i] != null) history.club[i] += change * m * 11 / historyTotals[i];
+      });
+    });
+    refreshPositionPercentiles(new Set(moves.flatMap(m => [m.from, m.to])));
+    for (const [line, groups] of Object.entries({ def: ['CB', 'FB/WB'], mid: ['CM/DM'], att: ['Wide/AM', 'ST'] })) {
+      team[line] = positionLineStyle(CLUB.filter(r => groups.includes(r.grp)), team.sty);
+    }
+  }
+
+  function refreshPositionPercentiles(affected) {
+    affected.forEach(group => {
+      const pool = LEAGUE.filter(r => r.grp === group);
+      D.filter(r => r.grp === group).forEach(r => {
+        r.ngroup = pool.length;
+        r.rank = 1 + pool.filter(q => q.gar > r.gar).length;
+        for (const [key, field] of Object.entries({ pct: 'gar', ps: 'score', pc: 'create', pp: 'prevent' })) {
+          r[key] = pool.some(q => q !== r) ? pctRank(pool, r, q => q[field]) : null;
+        }
+        if (r.club || r.eligible) {
+          r.ip = Object.fromEntries(Object.keys(r.inp).map(k =>
+            [k, pool.some(q => q !== r) ? pctRank(pool, r, q => q.inp[k]) : null]));
+        }
+      });
+    });
+  }
+
+  function positionLineStyle(rows, fields) {
+    const minutes = d3.sum(rows, r => r.min);
+    if (!minutes) return null;
+    const total = k => rows.some(r => r.att[k] != null) ? d3.sum(rows, r => r.att[k] * r.min / 90) : null;
+    const ratios = { sa: ['sot', 'sh', 100], xgs: ['xg', 'sh', 1], lsp: ['ls', 'sh', 100],
+      pp: ['pc', 'pa', 100], cp: ['cc', 'ca', 100], ps: ['pc2', 'pa2', 100], hp: ['hw', 'aa', 100] };
+    return Object.fromEntries(Object.keys(fields).map(k => {
+      if (ratios[k]) {
+        const [a, b, scale] = ratios[k], top = total(a), bottom = total(b);
+        return [k, top == null || !bottom ? null : scale * top / bottom];
+      }
+      const value = total(k);
+      return [k, value == null ? null : value * 90 / minutes];
+    }));
+  }
+
+  applyPositionGroups();
 /* 18_ui_tiles.js: Components: coloured tiles. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope. Components: see ../AGENTS.md.) */
   /* tierTd(pc, txt, tt, cls): table cell coloured by the quality ramp for percentile pc (a dash when null); tt = tooltip key; cls = extra class (pass '' to keep the trailing space the grids use). */
   const tierTd = (pc, txt, tt, cls) => { const c = cls === undefined ? '' : ' ' + cls; if (pc == null) return '<td class="sqn mute' + c + '">&ndash;</td>'; const t = qTier(pc); return '<td class="sqn fill' + c + '" data-tt="' + tt + '" style="background:' + t.bg + ';color:' + t.fg + '">' + txt + '</td>'; };
@@ -773,11 +881,21 @@
 /* 38_teams_keepers.js: Team bars and keeper dots. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   /* Team bars. In a narrow card each club gets a line with name, tier and value, and a full-width bar under it, sized so every club fits the screen;
      when that leaves under 36px a club (mini) everything goes on one line: name, bar, and the value on its tier colour. */
+  const teamBarRows = mode => mode === 'xi' ? lineupTeamRows().filter(t => t.n === 11) :
+    META.teams.map(t => {
+      const factor = 990 / t.minutes;
+      return { ...t, ...Object.fromEntries(['total', ...Object.keys(garFields)].map(k => [k, t[k] * factor])) };
+    });
   function teams(el, st) {
-    const nar = el.clientWidth < 700, room = nar ? (el.style.height = '', snapRoom(el) || el.clientHeight) : 0, rowH = room ? Math.max(21, Math.min(76, (room - 28) / META.teams.length)) : 66, mini = nar && rowH < 36, nm = { t: 2, r: mini ? 66 : 6, b: 26, l: mini ? 122 : 6 };
-    el.style.height = nar ? nm.t + nm.b + META.teams.length * rowH + 'px' : '';
-    const svg = svgIn(el), W = el.clientWidth, H = el.clientHeight, p90 = st.mode === 'p90';
-    const rows = META.teams.map(t => { const f = p90 ? 990 / t.minutes : 1; return { team: t.team, club: t.club, n: t.n, minutes: t.minutes, total: t.total * f, gs: t.gs * f, gc: t.gc * f, gp: t.gp * f, gg: t.gg * f }; }).sort((a, b) => b[st.sort] - a[st.sort]);
+    const rows = teamBarRows(st.mode).sort((a, b) => b[st.sort] - a[st.sort]);
+    if (!rows.length) {
+      el.innerHTML = '<p class="hint">No complete starting lineups in this export.</p>';
+      return;
+    }
+    const nar = el.clientWidth < 700, room = nar ? (el.style.height = '', snapRoom(el) || el.clientHeight) : 0, rowH = room ? Math.max(21, Math.min(76, (room - 28) / rows.length)) : 66, mini = nar && rowH < 36, nm = { t: 2, r: mini ? 66 : 6, b: 26, l: mini ? 122 : 6 };
+    el.style.height = nar ? nm.t + nm.b + rows.length * rowH + 'px' : '';
+    const svg = svgIn(el), W = el.clientWidth, H = el.clientHeight;
+    const unit = st.mode === 'xi' ? 'per starting XI match' : 'per 990 minutes';
     const N = rows.length, rk = (k, r) => 1 + rows.filter(q => q[k] > r[k]).length, pcOf = (k, r) => teamPct(r[k], rows.map(q => q[k])), zOf = (k, r) => teamZ(r[k], rows.map(q => q[k])), nth = n => nthP(n);
     const cw = W < 1000 ? 180 : 215, m = nar ? nm : { t: 30, r: 70, b: 28, l: cw + 156 }, step = nar ? rowH : Math.min(88, (H - m.t - m.b) / N);
     let lo = 0, hi = 0;
@@ -790,17 +908,17 @@
     g.append('line').attr('class', 'zero').attr('x1', x(0)).attr('x2', x(0)).attr('y1', m.t).attr('y2', m.t + N * step);
     const tip = r => { const items = COMPS.filter(c => c[2] !== 'keeper' || r.gg).map(c => ({ n: c[1], d: r[c[0]], p: pcOf(c[0], r), k: c[0] })).concat([{ n: 'Above Replacement', d: r.total, p: pcOf('total', r), tot: true, k: 'total' }]);
       items.forEach(q => { const t = teamTier(q.p); q.c = t.bg; q.t = t.name + ', ' + nth(rk(q.k, r)) + ' of ' + N + ' clubs (z ' + s2(zOf(q.k, r)) + ')'; });
-      return tipBox({ title: esc(r.team), sub: num(r.n) + ' players &middot; ' + num(f0(r.minutes)) + ' minutes', lead: 'Goals Above Replacement per 990 minutes', rows: items,
-        note: 'Colours: the club&rsquo;s tier on that line, from a bell curve fitted to the ' + N + ' clubs; z is the distance from the middle club. Scaled to 990 minutes so clubs with different minutes compare.' }); };
+      return tipBox({ title: esc(r.team), sub: r.lineup || num(r.n) + ' players &middot; ' + num(f0(r.minutes)) + ' minutes', lead: 'Goals Above Replacement ' + unit, rows: items,
+        note: r.lineup ? 'Sum of the eleven players&rsquo; per-90 rates. Estimated lineups use the highest-minute keeper and ten highest-minute outfield players.' : 'Scaled to 990 minutes so clubs with different minutes compare.' }); };
     rows.forEach((r, i) => {
       const y = m.t + i * step, bh = nar && !mini ? step * 0.32 : step * T.barH, by = nar && !mini ? y + step * 0.6 : y + (step - bh) / 2, ty = nar && !mini ? y + step * 0.31 : y + step / 2, tiny = nar && W < 330, tw = mini ? 58 : tiny ? 74 : nar ? 116 : 136, tx = mini ? W - tw : nar ? W - 62 - tw : cw + 6, th = Math.min(22, nar && !mini ? step * 0.5 : step - 3), row = g.append('g');
       if (nar) row.append('rect').attr('x', 0).attr('y', y).attr('width', W).attr('height', step).attr('fill', 'transparent').on('mousemove', ev => showTip(ev, tip(r))).on('mouseleave', hideTip);
       if (r.club) row.append('rect').attr('x', 0).attr('y', y).attr('width', W).attr('height', step).attr('fill', 'var(--dim)').attr('opacity', 0.14).style('pointer-events', 'none');
       row.append('text').attr('x', nar && !mini ? 6 : 0).style('pointer-events', 'none').attr('y', nar || step < 34 ? ty + 5 : ty - 3).attr('fill', 'var(--ink)').style('font-size', mini ? '12px' : '14.5px').style('font-weight', 700).text(r.team);
-      if (!nar && step >= 34) row.append('text').attr('class', 'sub').attr('x', 0).attr('y', y + step / 2 + 13).style('font-weight', 700).text(r.n + ' players \u00B7 ' + f0(r.minutes) + ' min');
+      if (!nar && step >= 34) row.append('text').attr('class', 'sub').attr('x', 0).attr('y', y + step / 2 + 13).style('font-weight', 700).text(r.lineup || r.n + ' players \u00B7 ' + f0(r.minutes) + ' min');
       const pc = pcOf(st.sort, r), t = teamTier(pc);
       row.append('rect').attr('x', tx).attr('y', ty - th / 2).attr('width', tw).attr('height', th).attr('fill', t.bg || 'var(--dim)').style('cursor', 'help')
-        .on('mousemove', ev => showTip(ev, tierTip(r[st.sort], rows.map(q => q[st.sort]), rk(st.sort, r), 'per 990 minutes', r.team, ({ total: 'Goals Above Replacement', gs: 'Scoring', gc: 'Creating', gp: 'Preventing', gg: 'Goalkeeping' })[st.sort]))).on('mouseleave', hideTip);
+        .on('mousemove', ev => showTip(ev, tierTip(r[st.sort], rows.map(q => q[st.sort]), rk(st.sort, r), unit, r.team, ({ total: 'Goals Above Replacement', gs: 'Scoring', gc: 'Creating', gp: 'Preventing', gg: 'Goalkeeping' })[st.sort]))).on('mouseleave', hideTip);
       row.append('text').attr('class', 'cellv').attr('x', tx + tw / 2).attr('y', ty).attr('dy', '.35em').attr('text-anchor', 'middle').attr('fill', t.fg || 'var(--ink)').style('font-size', '12px').style('pointer-events', 'none').text(mini ? s2(r[st.sort]) : tiny ? t.name : t.name + ' \u00B7 ' + nth(rk(st.sort, r)));
       let pos = 0, neg = 0;
       COMPS.forEach(c => {
@@ -1462,20 +1580,123 @@
       fb.bind(v, draw); draw();
   };
   PAGE.teams = function (v) {
-      const st = { mode: 'p90', sort: 'total', axis: 'lin' }, { N, ord, nth } = teamModel(), SL = { total: 'Total', gs: 'Scoring', gc: 'Creating', gp: 'Preventing', gg: 'Goalkeeping' };
-      const sortBar = filterBar(st, [{ k: 'sort', label: 'Sort by', opts: Object.keys(SL).map(k => [k, SL[k]]) }]), axisBar = filterBar(st, [{ k: 'axis', label: 'Bar axis', opts: [['lin', 'Linear'], ['sym', 'Compressed']] }]);
-      v.innerHTML = cardPage('Team Bars', esc(META.club) + ' is ' + nth(ord(t => t.total)) + ' of ' + N + ' on Goals Above Replacement. Point at or tap a club for its breakdown.',
-        [{ title: 'Goals Above Replacement per 990 Minutes', hint: 'Tiers follow the sort. Right is better.', filters: axisBar.html, sort: sortBar.html, legend: compLegend(META.teams), cls: 'fill', snap: 'page', body: '<div class="chart"></div>' },
+      const st = { mode: store.getStr(LSK('team-bars-lineup')) === 'xi' ? 'xi' : 'p90', sort: 'total', axis: 'lin' };
+      const SL = { total: 'Total', gs: 'Scoring', gc: 'Creating', gp: 'Preventing', gg: 'Goalkeeping' };
+      const sortBar = filterBar(st, [{ k: 'sort', label: 'Sort by', opts: Object.keys(SL).map(k => [k, SL[k]]) }]);
+      const controls = filterBar(st, [
+        { k: 'mode', label: 'Players', opts: [['p90', 'All Team Minutes'], ['xi', 'Starting Lineup']] },
+        { k: 'axis', label: 'Bar axis', opts: [['lin', 'Linear'], ['sym', 'Compressed']] }
+      ]);
+      v.innerHTML = cardPage('Team Bars', 'Point at or tap a club for its breakdown.',
+        [{ title: 'Goals Above Replacement', hint: '<span class="team-scope"></span>', filters: controls.html, sort: sortBar.html, legend: compLegend(META.teams), cls: 'fill', snap: 'page', body: '<div class="chart"></div>' },
         { title: 'How Club Tiers Work', snap: 'full', cls: 'tiers', body: '<div class="tierg"><div class="tierw"></div><div class="chart tcv"></div></div>' }]);
       const ch = v.querySelector('.chart'), cv = v.querySelector('.tcv'), tx = v.querySelector('.tierw');
-      const curve = () => { const rr = META.teams.map(t => ({ team: t.team, club: t.club, v: t[st.sort] * 990 / t.minutes })), vals = rr.map(q => q.v);
-        tx.innerHTML = tierText(vals, SL[st.sort].toLowerCase() + ', per 990 minutes'); if (cv.clientWidth > 60 && cv.clientHeight > 60) tierCurve(cv, vals, rr); fitText(tx, 12, 17); };
+      const scope = v.querySelector('.team-scope');
+      const explain = () => {
+        const count = teamBarRows(st.mode).length;
+        scope.textContent = st.mode === 'xi' ?
+          (hasManualXI ? 'Your saved XI.' : 'Your XI is estimated by minutes.') +
+          ' Other XIs estimated by minutes.' + (count < META.teams.length ? ' Incomplete XIs omitted.' : '') :
+          'Actual minutes, scaled to 990 per team match. Tiers follow the sort.';
+      };
+      const curve = () => {
+        const rr = teamBarRows(st.mode).map(t => ({ team: t.team, club: t.club, v: t[st.sort] }));
+        const vals = rr.map(q => q.v), unit = st.mode === 'xi' ? 'starting XI per match' : 'per 990 minutes';
+        if (rr.length < 3) {
+          tx.textContent = 'At least three clubs are needed for the tier curve.';
+          cv.replaceChildren();
+          return;
+        }
+        tx.innerHTML = tierText(vals, SL[st.sort].toLowerCase() + ', ' + unit);
+        if (cv.clientWidth > 60 && cv.clientHeight > 60) tierCurve(cv, vals, rr);
+        fitText(tx, 12, 17);
+      };
       if (document.fonts) document.fonts.ready.then(() => { if (tx.isConnected) fitText(tx, 12, 17); });
       sortBar.bind(v, () => { teams(ch, st); curve(); });
-      axisBar.bind(v, () => teams(ch, st));
+      controls.bind(v, () => { store.setStr(LSK('team-bars-lineup'), st.mode); explain(); teams(ch, st); curve(); });
+      explain();
       mount(ch, el => teams(el, st));
       mount(cv, curve);
   };
+/* 55_lineup_editor.js: Positional Needs lineup editor. */
+  function mountLineupEditor(container) {
+    const squad = CLUB.slice().sort((a, b) => a.name.localeCompare(b.name));
+    const savedManual = Array.isArray(savedLineup.starters);
+    let selected = 0, manual = savedManual;
+    const starters = new Set((manual ? manualXI : automaticXI(CLUB)).map(playerId));
+    const groups = Object.fromEntries(squad.filter(r => r.exportGroup).map(r => [playerId(r), r.grp]));
+    const editor = container.querySelector('.ndedit');
+    const chosen = () => squad.filter(r => starters.has(playerId(r)));
+
+    function draw(focus) {
+      const r = squad[selected], id = playerId(r), original = r.exportGroup || r.grp;
+      const group = groups[id] || original, inXI = starters.has(id);
+      const status = manual ? starters.size + ' of 11 picked' : 'Automatic lineup by minutes';
+      editor.innerHTML = '<div class="ndedit-controls">' +
+        dropdown({ k: 'player', label: 'Player', opts: squad.map((q, i) =>
+          [String(i), esc(q.name) + (manual && starters.has(playerId(q)) ? ' (starter)' : '')]) }) +
+        dropdown({ k: 'group', label: 'Site-wide position group', opts: GROUPS.filter(g => canMoveGroup(r, g))
+          .map(g => [g, g + (g === original ? ' (export)' : '')]) }) +
+        '</div><div class="ndedit-actions">' +
+        '<button type="button" data-act="mode">' + (manual ? 'Use minutes' : 'Pick lineup manually') + '</button>' +
+        (manual ? '<button type="button" data-act="pick" aria-pressed="' + inXI + '">' + (inXI ? 'Remove from XI' : 'Add to XI') + '</button>' : '') +
+        '<button type="button" data-act="save">Save changes</button>' +
+        '<button type="button" data-act="cancel">Cancel</button>' +
+        '</div><p class="hint" aria-live="polite">' + status + (manual ? ' · ' + esc(chosen().map(q => q.name).join(', ')) : '') +
+        '</p><p class="hint" role="alert"></p>';
+      const p = editor.querySelector('[data-dd="player"]'), g = editor.querySelector('[data-dd="group"]');
+      dropSet(p, String(selected));
+      dropSet(g, group);
+      dropBind(p, value => { selected = Number(value); draw('[data-dd="player"] button'); });
+      dropBind(g, value => {
+        if (value === original) delete groups[id];
+        else groups[id] = value;
+        dropSet(g, value);
+      });
+      if (focus) editor.querySelector(focus)?.focus();
+    }
+
+    container.querySelector('[data-edit-lineup]').addEventListener('click', () => {
+      editor.hidden = !editor.hidden;
+      container.querySelector('[data-edit-lineup]').setAttribute('aria-expanded', !editor.hidden);
+      if (!editor.hidden) draw('[data-dd="player"] button');
+    });
+    editor.addEventListener('click', ev => {
+      const action = ev.target.closest('[data-act]')?.dataset.act;
+      if (!action) return;
+      const r = squad[selected], id = playerId(r), error = editor.querySelector('[role="alert"]');
+      if (action === 'mode') {
+        manual = !manual;
+        draw('[data-act="mode"]');
+      } else if (action === 'pick') {
+        if (starters.has(id)) starters.delete(id);
+        else if (starters.size === 11) { error.textContent = 'Remove a starter before adding another.'; return; }
+        else if (r.grp === 'GK' && chosen().some(q => q.grp === 'GK')) {
+          error.textContent = 'Remove the current goalkeeper before adding another.'; return;
+        } else starters.add(id);
+        draw('[data-act="pick"]');
+      } else if (action === 'save') {
+        if (manual && !validXI(chosen())) { error.textContent = 'Pick ten outfield players and one goalkeeper.'; return; }
+        const next = { starters: manual ? [...starters] : null, groups };
+        store.set(lineupKey, next);
+        if (JSON.stringify(store.get(lineupKey)) !== JSON.stringify(next)) {
+          error.textContent = 'Your browser could not save the lineup.'; return;
+        }
+        location.reload();
+      } else if (action === 'cancel') {
+        editor.hidden = true;
+        const button = container.querySelector('[data-edit-lineup]');
+        button.setAttribute('aria-expanded', 'false');
+        button.focus();
+        selected = 0;
+        manual = savedManual;
+        starters.clear();
+        (manual ? manualXI : automaticXI(CLUB)).forEach(r => starters.add(playerId(r)));
+        Object.keys(groups).forEach(k => delete groups[k]);
+        squad.filter(r => r.exportGroup).forEach(r => { groups[playerId(r)] = r.grp; });
+      }
+    });
+  }
 /* 56_page_grid_needs.js: Pages: Team Percentile Grid, Positional Needs, Targets. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   PAGE.teamgrid = function (v) {
       /* Team Percentile Grid: every club on each category and each input of the formula, filled with the club tier colour (bell curve fitted to the clubs, see teamPct). */
@@ -1535,28 +1756,35 @@
       let SL = JSON.parse(JSON.stringify(SLOTS0)); const sv = store.get(LSK('needs-slots')); if (sv) GROUPS.forEach(g => { if (sv[g]) SL[g] = sv[g]; });
       const save = () => store.set(LSK('needs-slots'), SL);
       const st = { sort: 'need' };
+      const isStarter = r => manualXI.includes(r);
+      const slots = l => [hasManualXI ? l.own.filter(isStarter).length : SL[l.g][0], SL[l.g][1]];
       const lines = GROUPS.map(g => { const f = t => t.groups[g], rk = ord(f), vs = TM.map(f), me = TM.find(t => t.club);
-        return { g, rk, pc: teamPct(f(me), vs), tile: qtile(rk, f), own: CLUB.filter(r => r.grp === g).sort((a, b) => b.min - a.min), top: LEAGUE.filter(r => r.grp === g && !r.club).sort((a, b) => b.gar - a.gar).slice(0, 3) }; });
+        const own = CLUB.filter(r => r.grp === g).sort((a, b) => (hasManualXI ? Number(isStarter(b)) - Number(isStarter(a)) : 0) || b.min - a.min);
+        return { g, rk, pc: teamPct(f(me), vs), tile: qtile(rk, f), own, top: LEAGUE.filter(r => r.grp === g && !r.club).sort((a, b) => b.gar - a.gar).slice(0, 3) }; });
       const mk = (r, i, kind) => { const pc = posPct(r), t = qTier(pc), lst = kind === 't' ? (r.ts === 'Listed' ? ' &middot; <em>Transfer Listed</em>' : r.ls === 'Listed' ? ' &middot; <em>Loan Listed</em>' : '') : '';
         return '<div class="ndp" data-r="' + kind + i + '"><b style="background:' + t.bg + ';color:' + t.fg + '">' + nthP(pc) + '</b><span class="nm">' + esc(r.name) + (r.low ? ' *' : '') + '</span><small>' + (kind === 'o' ? f0(r.min) + ' min' : esc(r.team) + (r.wlo != null ? ' &middot; ' + kfmt(wageMid(r)) : '') + lst) + '</small></div>'; };
       const empty = what => '<div class="ndp nde"><b>Needed</b><span class="nm">' + what + '</span><small>no player</small></div>';
-      const stepper = (g, k, n) => '<span class="ndst"><span>' + (k === 0 ? 'Starters' : 'Backups') + '</span><button data-g="' + g + '" data-k="' + k + '" data-d="-1">&minus;</button><b class="num">' + n + '</b><button data-g="' + g + '" data-k="' + k + '" data-d="1">+</button></span>';
-      const miss = l => { const [a, b] = SL[l.g]; return Math.max(0, a - l.own.length) + Math.max(0, a + b - Math.max(l.own.length, a)); };
+      const stepper = (g, k, n) => '<span class="ndst"><span>' + (k === 0 ? 'Starters' : 'Backups') + '</span>' +
+        (k === 0 && hasManualXI ? '<b class="num">' + n + '</b>' : '<button data-g="' + g + '" data-k="' + k + '" data-d="-1">&minus;</button><b class="num">' + n + '</b><button data-g="' + g + '" data-k="' + k + '" data-d="1">+</button>') + '</span>';
+      const miss = l => { const [a, b] = slots(l); return Math.max(0, a + b - l.own.length); };
       const pcOf = r => posPct(r);
       const spTile = (l, a) => { const st_ = l.own.slice(0, a); if (!st_.length) return '<span class="mute">&ndash;</span>'; const m = d3.mean(st_, pcOf), t = qTier(m);
         return '<div class="ndsb" style="background:' + t.bg + ';color:' + t.fg + '" data-ctip="' + esc('<b>Starters Percentile</b><br>Average position percentile of the ' + st_.length + ' starter' + (st_.length > 1 ? 's' : '') + ' (' + st_.map(r => esc(r.name) + ' ' + nthP(pcOf(r))).join(', ') + '). A player is compared with the other league players in the same position group.') + '"><b class="num">' + Math.round(m) + '</b><small>' + t.name + '</small></div>'; };
-      const total = GROUPS.reduce((n, g) => n + SL[g][0] + SL[g][1], 0);
       const fb = filterBar(st, [{ k: 'sort', label: 'Sort', opts: [['need', 'Biggest Need'], ['pos', 'Position Order']] }], rampStrip());
-      v.innerHTML = '<div class="page ndpg" style="grid-template-rows:auto auto 1fr;grid-template-columns:minmax(0,1fr)">' +
-        ph('Positional Needs', 'Slots are filled by minutes played (' + esc(META.slots_note || '4-2-3-1 shape, cover at each full-back') + '). Tiles are position percentiles; + and &minus; change the slots.') +
+      const lineupNote = hasManualXI ? 'Your saved XI fills the starting slots.' : Array.isArray(savedLineup.starters) ?
+        'Your saved XI is incomplete in this export. Edit it to restore manual selection.' : 'Planning slots fill by minutes within each group.';
+      v.innerHTML = '<div class="page ndpg" style="grid-template-rows:auto auto auto 1fr;grid-template-columns:minmax(0,1fr)">' +
+        ph('Positional Needs', lineupNote + ' Position changes apply across this site.') +
         '<div class="ndfb">' + fb.html + '<div class="ndsum"></div></div>' +
+        '<div class="ndlineup"><button type="button" data-edit-lineup aria-expanded="false">Edit lineup and positions</button><div class="ndedit" hidden></div></div>' +
         '<div class="card fill ndw"><div class="ndh"><span>Position Group</span><span>Starters Percentile</span><span>' + esc(META.club) + ' Squad: Starters, Backups, Others</span><span>Best in the League</span></div><div class="ndl"></div></div></div>';
       const host = v.querySelector('.ndl'), sum = v.querySelector('.ndsum');
       const draw = () => {
         const ls = lines.slice().sort((a, b) => st.sort === 'need' ? (miss(b) - miss(a)) || (a.pc - b.pc) : GROUPS.indexOf(b.g) - GROUPS.indexOf(a.g));
-        const short = lines.reduce((n, l) => n + miss(l), 0), have = lines.reduce((n, l) => n + Math.min(l.own.length, SL[l.g][0] + SL[l.g][1]), 0);
+        const total = lines.reduce((n, l) => n + slots(l).reduce((a, b) => a + b), 0);
+        const short = lines.reduce((n, l) => n + miss(l), 0), have = total - short;
         sum.innerHTML = '<span class="num">' + have + '</span> of <span class="num">' + total + '</span> slots filled &middot; <b>' + (short ? short + ' missing' : 'none missing') + '</b>';
-        host.innerHTML = ls.map(l => { const [a, b] = SL[l.g], o = l.own, m = miss(l), li = lines.indexOf(l);
+        host.innerHTML = ls.map(l => { const [a, b] = slots(l), o = l.own, m = miss(l), li = lines.indexOf(l);
           const slot = (from, to, kind, what) => { let h = ''; for (let q = from; q < to; q++) h += o[q] ? mk(o[q], q, 'o') : empty(what); return h; };
           const oth = o.slice(a + b);
           return '<div class="ndr" data-k="' + li + '"><div class="ndg"><span class="ndn lk" data-go="grp-' + slug(l.g) + '"><i class="sw" style="background:' + grpColor(l.g) + '"></i>' + l.g + ' &rsaquo;</span><div class="ovr">' + l.tile + '<span>' + nth(l.rk) + ' of ' + N + '</span></div>' +
@@ -1572,6 +1800,7 @@
       host.addEventListener('mouseleave', hideTip);
       host.addEventListener('click', ev => { const b = ev.target.closest && ev.target.closest('button[data-d]'); if (b) { const g = b.dataset.g, k = +b.dataset.k; SL[g][k] = Math.max(k === 0 ? 1 : 0, Math.min(6, SL[g][k] + +b.dataset.d)); save(); draw(); return; }
         const l = ev.target.closest && ev.target.closest('[data-go]'); if (l) location.hash = l.dataset.go; });
+      mountLineupEditor(v.querySelector('.ndlineup'));
       draw();
   };
   PAGE.targets = function (v) {

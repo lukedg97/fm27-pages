@@ -50,7 +50,7 @@
   ICONS.prevscore = ICONS.compare;
   /* Navigation order and sections. Breakdown pages are shown as compact chips (categories, then position groups). */
   const TOPD = { team: 'Team Overview', teams: 'Team Bars', teamgrid: 'Team Percentile Grid', clubcmp: 'Club Comparison', plcmp: 'Player Comparison', overview: 'Squad', pprof: 'Player Profile', attacking: 'Attacking', buildup: 'Build-Up', pressing: 'Pressing', defending: 'Defending', xychart: 'Chart Builder', rankings: 'Ranked Bars', grid: 'Percentile Grid', profiles: 'Profile Bars', compare: 'Creating vs Scoring', prevscore: 'Preventing vs Scoring', midfield: 'Creating vs Preventing',
-    replacement: 'Replacement Strips', needs: 'Positional Needs', targets: 'Targets', contracts: 'Our Contracts', style: 'Team Style', luck: 'Goals vs Expected', age: 'Age and Development', trends: 'Trends', keepers: 'Keeper Dots', cost: 'Wage vs Contribution', war: 'WAR Explanation', method: 'Method' };
+    replacement: 'Replacement Strips', needs: 'Squad Planner', targets: 'Targets', contracts: 'Our Contracts', style: 'Team Style', luck: 'Goals vs Expected', age: 'Age and Development', trends: 'Trends', keepers: 'Keeper Dots', cost: 'Wage vs Contribution', war: 'WAR Explanation', method: 'Method' };
   const NAVSEC = [['Team', ['team', 'teams', 'teamgrid', 'clubcmp', 'style', 'luck']], ['Breakdowns', ['cat-gs', 'cat-gc', 'cat-gp', 'cat-gg', 'grp-st', 'grp-wide-am', 'grp-cm-dm', 'grp-fb-wb', 'grp-cb', 'grp-gk']],
     ['Stats', ['attacking', 'buildup', 'pressing', 'defending', 'xychart']], ['Players', ['overview', 'pprof', 'plcmp', 'rankings', 'grid', 'profiles']], ['Planning', ['needs', 'targets', 'contracts', 'age', 'trends']], ['Compare', ['compare', 'prevscore', 'midfield', 'replacement', 'keepers', 'cost']], ['About', ['war', 'method']]];
   const SUBM = {}; SUBP.forEach(p => { SUBM[p[0]] = p; });
@@ -1618,84 +1618,176 @@
       mount(ch, el => teams(el, st));
       mount(cv, curve);
   };
-/* 55_lineup_editor.js: Positional Needs lineup editor. */
-  function mountLineupEditor(container) {
-    const squad = CLUB.slice().sort((a, b) => a.name.localeCompare(b.name));
-    const savedManual = Array.isArray(savedLineup.starters);
-    let selected = 0, manual = savedManual;
-    const starters = new Set((manual ? manualXI : automaticXI(CLUB)).map(playerId));
-    const groups = Object.fromEntries(squad.filter(r => r.exportGroup).map(r => [playerId(r), r.grp]));
-    const editor = container.querySelector('.ndedit');
-    const chosen = () => squad.filter(r => starters.has(playerId(r)));
-
-    function draw(focus) {
-      const r = squad[selected], id = playerId(r), original = r.exportGroup || r.grp;
-      const group = groups[id] || original, inXI = starters.has(id);
-      const status = manual ? starters.size + ' of 11 picked' : 'Automatic lineup by minutes';
-      editor.innerHTML = '<div class="ndedit-controls">' +
-        dropdown({ k: 'player', label: 'Player', opts: squad.map((q, i) =>
-          [String(i), esc(q.name) + (manual && starters.has(playerId(q)) ? ' (starter)' : '')]) }) +
-        dropdown({ k: 'group', label: 'Site-wide position group', opts: GROUPS.filter(g => canMoveGroup(r, g))
-          .map(g => [g, g + (g === original ? ' (export)' : '')]) }) +
-        '</div><div class="ndedit-actions">' +
-        '<button type="button" data-act="mode">' + (manual ? 'Use minutes' : 'Pick lineup manually') + '</button>' +
-        (manual ? '<button type="button" data-act="pick" aria-pressed="' + inXI + '">' + (inXI ? 'Remove from XI' : 'Add to XI') + '</button>' : '') +
-        '<button type="button" data-act="save">Save changes</button>' +
-        '<button type="button" data-act="cancel">Cancel</button>' +
-        '</div><p class="hint" aria-live="polite">' + status + (manual ? ' · ' + esc(chosen().map(q => q.name).join(', ')) : '') +
-        '</p><p class="hint" role="alert"></p>';
-      const p = editor.querySelector('[data-dd="player"]'), g = editor.querySelector('[data-dd="group"]');
-      dropSet(p, String(selected));
-      dropSet(g, group);
-      dropBind(p, value => { selected = Number(value); draw('[data-dd="player"] button'); });
-      dropBind(g, value => {
-        if (value === original) delete groups[id];
-        else groups[id] = value;
-        dropSet(g, value);
-      });
-      if (focus) editor.querySelector(focus)?.focus();
-    }
-
-    container.querySelector('[data-edit-lineup]').addEventListener('click', () => {
-      editor.hidden = !editor.hidden;
-      container.querySelector('[data-edit-lineup]').setAttribute('aria-expanded', !editor.hidden);
-      if (!editor.hidden) draw('[data-dd="player"] button');
+/* 55_lineup_editor.js: Squad Planner draft and drag-and-drop controls. */
+  function squadDraft(defaultSlots) {
+    const slotKey = LSK('needs-slots');
+    const baselineSlots = structuredClone(savedLineup.slots || store.get(slotKey) || defaultSlots);
+    const baseline = CLUB.map(r => ({ group: r.grp, lane: 'others' }));
+    const manual = Array.isArray(savedLineup.starters);
+    GROUPS.forEach(group => {
+      const [starting, backups] = baselineSlots[group] ||= defaultSlots[group].slice();
+      let first = 0, cover = 0;
+      CLUB.map((r, i) => ({ r, i })).filter(({ r }) => r.grp === group)
+        .sort((a, b) => b.r.min - a.r.min).forEach(({ r, i }) => {
+          const saved = savedLineup.reserves?.[playerId(r)];
+          if (manual ? manualXI.includes(r) : first++ < starting) baseline[i].lane = 'starters';
+          else if (saved === 'backups' || (saved !== 'others' && cover < backups)) {
+            baseline[i].lane = 'backups';
+            cover++;
+          }
+        });
     });
-    editor.addEventListener('click', ev => {
-      const action = ev.target.closest('[data-act]')?.dataset.act;
-      if (!action) return;
-      const r = squad[selected], id = playerId(r), error = editor.querySelector('[role="alert"]');
-      if (action === 'mode') {
-        manual = !manual;
-        draw('[data-act="mode"]');
-      } else if (action === 'pick') {
-        if (starters.has(id)) starters.delete(id);
-        else if (starters.size === 11) { error.textContent = 'Remove a starter before adding another.'; return; }
-        else if (r.grp === 'GK' && chosen().some(q => q.grp === 'GK')) {
-          error.textContent = 'Remove the current goalkeeper before adding another.'; return;
-        } else starters.add(id);
-        draw('[data-act="pick"]');
-      } else if (action === 'save') {
-        if (manual && !validXI(chosen())) { error.textContent = 'Pick ten outfield players and one goalkeeper.'; return; }
-        const next = { starters: manual ? [...starters] : null, groups };
+    let assignments = structuredClone(baseline), slots = structuredClone(baselineSlots);
+    const changed = () => JSON.stringify(assignments) !== JSON.stringify(baseline) ||
+      JSON.stringify(slots) !== JSON.stringify(baselineSlots);
+    const starters = () => CLUB.filter((_, i) => assignments[i].lane === 'starters');
+    return {
+      at: i => assignments[i],
+      slots: g => slots[g],
+      plannedStarters: g => manual || changed() ? assignments.filter(a => a.group === g && a.lane === 'starters').length : slots[g][0],
+      changed,
+      move(i, dest) {
+        const from = assignments[i], swap = dest.player;
+        if (swap === i || !canMoveGroup(CLUB[i], dest.group)) return;
+        if (swap != null && !canMoveGroup(CLUB[swap], from.group)) return;
+        assignments[i] = { group: dest.group, lane: dest.lane };
+        if (swap != null) assignments[swap] = from;
+      },
+      adjustBackups(g, delta) { slots[g][1] = Math.max(0, Math.min(6, slots[g][1] + delta)); },
+      cancel() { assignments = structuredClone(baseline); slots = structuredClone(baselineSlots); },
+      commit() {
+        const xi = starters();
+        const changedXI = assignments.some((a, i) => (a.lane === 'starters') !== (baseline[i].lane === 'starters'));
+        if (changedXI && !validXI(xi)) return 'Pick ten outfield starters and one goalkeeper before committing.';
+        const next = {
+          starters: validXI(xi) ? xi.map(playerId) : savedLineup.starters || null,
+          groups: {}, reserves: {}, slots
+        };
+        CLUB.forEach((r, i) => {
+          const id = playerId(r), { group, lane } = assignments[i];
+          if (group !== (r.exportGroup || r.grp)) next.groups[id] = group;
+          if (lane !== 'starters') next.reserves[id] = lane;
+        });
         store.set(lineupKey, next);
-        if (JSON.stringify(store.get(lineupKey)) !== JSON.stringify(next)) {
-          error.textContent = 'Your browser could not save the lineup.'; return;
-        }
+        if (JSON.stringify(store.get(lineupKey)) !== JSON.stringify(next)) return 'Your browser could not save the lineup.';
         location.reload();
-      } else if (action === 'cancel') {
-        editor.hidden = true;
-        const button = container.querySelector('[data-edit-lineup]');
-        button.setAttribute('aria-expanded', 'false');
-        button.focus();
-        selected = 0;
-        manual = savedManual;
-        starters.clear();
-        (manual ? manualXI : automaticXI(CLUB)).forEach(r => starters.add(playerId(r)));
-        Object.keys(groups).forEach(k => delete groups[k]);
-        squad.filter(r => r.exportGroup).forEach(r => { groups[playerId(r)] = r.grp; });
       }
+    };
+  }
+
+  function bindSquadMoves(host, move) {
+    const inside = e => e && host.contains(e);
+    const card = e => e?.closest('[data-player]');
+    const getTarget = e => {
+      const lane = e?.closest('[data-lane]');
+      if (!inside(lane)) return null;
+      const p = card(e);
+      return { group: lane.dataset.group, lane: lane.dataset.lane, player: p ? Number(p.dataset.player) : null };
+    };
+    let source = null, picked = null, highlighted = null, touch = null, scrollFrame = 0;
+    const mark = el => {
+      if (highlighted === el) return;
+      highlighted?.classList.remove('ndover');
+      highlighted = el;
+      highlighted?.classList.add('ndover');
+    };
+    const select = i => {
+      picked = i;
+      host.classList.toggle('ndpicked', i != null);
+      host.querySelectorAll('[data-player]').forEach(el => el.setAttribute('aria-pressed', +el.dataset.player === i));
+    };
+    const clear = () => {
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = 0;
+      source = null;
+      touch = null;
+      mark(null);
+      select(null);
+    };
+    const finish = (i, dest) => {
+      clear();
+      if (dest) move(i, dest);
+    };
+    host.addEventListener('dragstart', e => {
+      const el = card(e.target);
+      if (!el) return;
+      source = +el.dataset.player;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', el.dataset.player);
+      closeTip();
     });
+    host.addEventListener('dragover', e => {
+      const dest = getTarget(e.target);
+      if (source == null || !dest || !canMoveGroup(CLUB[source], dest.group)) return mark(null);
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      mark(card(e.target) || e.target.closest('[data-lane]'));
+    });
+    host.addEventListener('dragleave', e => { if (!inside(e.relatedTarget)) mark(null); });
+    host.addEventListener('dragend', clear);
+    host.addEventListener('drop', e => {
+      if (source == null) return;
+      e.preventDefault();
+      finish(source, getTarget(e.target));
+    });
+    host.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' || !e.target.closest('.ndgrip')) return;
+      const el = card(e.target);
+      let scroll = host;
+      while (scroll && !(scroll.scrollHeight > scroll.clientHeight && /auto|scroll/.test(getComputedStyle(scroll).overflowY))) {
+        scroll = scroll.parentElement;
+      }
+      touch = { id: e.pointerId, i: +el.dataset.player, x: e.clientX, y: e.clientY,
+        cx: e.clientX, cy: e.clientY, scroll: scroll || document.scrollingElement };
+      host.setPointerCapture(e.pointerId);
+    });
+    const underPointer = e => document.elementFromPoint(e.clientX, e.clientY);
+    const markTouch = () => {
+      const el = document.elementFromPoint(touch.cx, touch.cy), dest = getTarget(el);
+      mark(dest && canMoveGroup(CLUB[source], dest.group) ? card(el) || el.closest('[data-lane]') : null);
+    };
+    const autoScroll = () => {
+      scrollFrame = 0;
+      if (!touch || !host.isConnected) return;
+      const rect = touch.scroll.getBoundingClientRect();
+      const top = Math.max(rect.top, 0), bottom = Math.min(rect.bottom, innerHeight);
+      const speed = touch.cy < top + 44 ? -12 : touch.cy > bottom - 44 ? 12 : 0;
+      if (speed) {
+        touch.scroll.scrollTop += speed;
+        markTouch();
+      }
+      scrollFrame = requestAnimationFrame(autoScroll);
+    };
+    host.addEventListener('pointermove', e => {
+      if (touch?.id !== e.pointerId) return;
+      touch.cx = e.clientX;
+      touch.cy = e.clientY;
+      if (source == null) {
+        if (Math.hypot(touch.cx - touch.x, touch.cy - touch.y) < 7) return;
+        source = touch.i;
+        closeTip();
+        scrollFrame = requestAnimationFrame(autoScroll);
+      }
+      markTouch();
+    });
+    host.addEventListener('pointerup', e => {
+      if (touch?.id !== e.pointerId) return;
+      if (source != null) finish(source, getTarget(underPointer(e)));
+      else select(touch.i === picked ? null : touch.i);
+      touch = null;
+    });
+    host.addEventListener('pointercancel', clear);
+    host.addEventListener('click', e => {
+      if (e.target.closest('[data-backups], [data-go]')) return;
+      const el = card(e.target), dest = getTarget(e.target);
+      if (!dest) return;
+      if (picked != null) finish(picked, dest);
+      else if (el) { closeTip(); select(+el.dataset.player); }
+    });
+    host.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && picked != null) { e.stopPropagation(); clear(); }
+    });
+    return clear;
   }
 /* 56_page_grid_needs.js: Pages: Team Percentile Grid, Positional Needs, Targets. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   PAGE.teamgrid = function (v) {
@@ -1750,58 +1842,109 @@
       let size = ''; mount(host, el => { const s = el.clientWidth + 'x' + innerHeight + (document.fonts ? document.fonts.status : ''); if (s === size) return; size = s; const cw = cardW(el); nar = cw <= 620; tight = cw < 970; draw(); });
   };
   PAGE.needs = function (v) {
-      /* Positional Needs: per position group, the starters and backups the squad should hold, who fills each slot (by minutes played), what is missing, and the best league players for the group. */
-      const { TM, N, ord, nth, qtile } = teamModel();
-      const SLOTS0 = META.slots || { GK: [1, 1], CB: [2, 1], 'FB/WB': [2, 2], 'CM/DM': [2, 2], 'Wide/AM': [3, 2], ST: [1, 1] };   /* [starters, backups]: 4-2-3-1 shape out of possession (tactic v3), cover for each side at full-back */
-      let SL = JSON.parse(JSON.stringify(SLOTS0)); const sv = store.get(LSK('needs-slots')); if (sv) GROUPS.forEach(g => { if (sv[g]) SL[g] = sv[g]; });
-      const save = () => store.set(LSK('needs-slots'), SL);
-      const st = { sort: 'need' };
-      const isStarter = r => manualXI.includes(r);
-      const slots = l => [hasManualXI ? l.own.filter(isStarter).length : SL[l.g][0], SL[l.g][1]];
-      const lines = GROUPS.map(g => { const f = t => t.groups[g], rk = ord(f), vs = TM.map(f), me = TM.find(t => t.club);
-        const own = CLUB.filter(r => r.grp === g).sort((a, b) => (hasManualXI ? Number(isStarter(b)) - Number(isStarter(a)) : 0) || b.min - a.min);
-        return { g, rk, pc: teamPct(f(me), vs), tile: qtile(rk, f), own, top: LEAGUE.filter(r => r.grp === g && !r.club).sort((a, b) => b.gar - a.gar).slice(0, 3) }; });
-      const mk = (r, i, kind) => { const pc = posPct(r), t = qTier(pc), lst = kind === 't' ? (r.ts === 'Listed' ? ' &middot; <em>Transfer Listed</em>' : r.ls === 'Listed' ? ' &middot; <em>Loan Listed</em>' : '') : '';
-        return '<div class="ndp" data-r="' + kind + i + '"><b style="background:' + t.bg + ';color:' + t.fg + '">' + nthP(pc) + '</b><span class="nm">' + esc(r.name) + (r.low ? ' *' : '') + '</span><small>' + (kind === 'o' ? f0(r.min) + ' min' : esc(r.team) + (r.wlo != null ? ' &middot; ' + kfmt(wageMid(r)) : '') + lst) + '</small></div>'; };
-      const empty = what => '<div class="ndp nde"><b>Needed</b><span class="nm">' + what + '</span><small>no player</small></div>';
-      const stepper = (g, k, n) => '<span class="ndst"><span>' + (k === 0 ? 'Starters' : 'Backups') + '</span>' +
-        (k === 0 && hasManualXI ? '<b class="num">' + n + '</b>' : '<button data-g="' + g + '" data-k="' + k + '" data-d="-1">&minus;</button><b class="num">' + n + '</b><button data-g="' + g + '" data-k="' + k + '" data-d="1">+</button>') + '</span>';
-      const miss = l => { const [a, b] = slots(l); return Math.max(0, a + b - l.own.length); };
-      const pcOf = r => posPct(r);
-      const spTile = (l, a) => { const st_ = l.own.slice(0, a); if (!st_.length) return '<span class="mute">&ndash;</span>'; const m = d3.mean(st_, pcOf), t = qTier(m);
-        return '<div class="ndsb" style="background:' + t.bg + ';color:' + t.fg + '" data-ctip="' + esc('<b>Starters Percentile</b><br>Average position percentile of the ' + st_.length + ' starter' + (st_.length > 1 ? 's' : '') + ' (' + st_.map(r => esc(r.name) + ' ' + nthP(pcOf(r))).join(', ') + '). A player is compared with the other league players in the same position group.') + '"><b class="num">' + Math.round(m) + '</b><small>' + t.name + '</small></div>'; };
-      const fb = filterBar(st, [{ k: 'sort', label: 'Sort', opts: [['need', 'Biggest Need'], ['pos', 'Position Order']] }], rampStrip());
-      const lineupNote = hasManualXI ? 'Your saved XI fills the starting slots.' : Array.isArray(savedLineup.starters) ?
-        'Your saved XI is incomplete in this export. Edit it to restore manual selection.' : 'Planning slots fill by minutes within each group.';
-      v.innerHTML = '<div class="page ndpg" style="grid-template-rows:auto auto auto 1fr;grid-template-columns:minmax(0,1fr)">' +
-        ph('Positional Needs', lineupNote + ' Position changes apply across this site.') +
-        '<div class="ndfb">' + fb.html + '<div class="ndsum"></div></div>' +
-        '<div class="ndlineup"><button type="button" data-edit-lineup aria-expanded="false">Edit lineup and positions</button><div class="ndedit" hidden></div></div>' +
-        '<div class="card fill ndw"><div class="ndh"><span>Position Group</span><span>Starters Percentile</span><span>' + esc(META.club) + ' Squad: Starters, Backups, Others</span><span>Best in the League</span></div><div class="ndl"></div></div></div>';
-      const host = v.querySelector('.ndl'), sum = v.querySelector('.ndsum');
-      const draw = () => {
-        const ls = lines.slice().sort((a, b) => st.sort === 'need' ? (miss(b) - miss(a)) || (a.pc - b.pc) : GROUPS.indexOf(b.g) - GROUPS.indexOf(a.g));
-        const total = lines.reduce((n, l) => n + slots(l).reduce((a, b) => a + b), 0);
-        const short = lines.reduce((n, l) => n + miss(l), 0), have = total - short;
-        sum.innerHTML = '<span class="num">' + have + '</span> of <span class="num">' + total + '</span> slots filled &middot; <b>' + (short ? short + ' missing' : 'none missing') + '</b>';
-        host.innerHTML = ls.map(l => { const [a, b] = slots(l), o = l.own, m = miss(l), li = lines.indexOf(l);
-          const slot = (from, to, kind, what) => { let h = ''; for (let q = from; q < to; q++) h += o[q] ? mk(o[q], q, 'o') : empty(what); return h; };
-          const oth = o.slice(a + b);
-          return '<div class="ndr" data-k="' + li + '"><div class="ndg"><span class="ndn lk" data-go="grp-' + slug(l.g) + '"><i class="sw" style="background:' + grpColor(l.g) + '"></i>' + l.g + ' &rsaquo;</span><div class="ovr">' + l.tile + '<span>' + nth(l.rk) + ' of ' + N + '</span></div>' +
-            '<span class="ndcnt ' + (m ? 'bad' : '') + '">' + (m ? m + ' slot' + (m > 1 ? 's' : '') + ' missing' : 'Squad covered') + '</span></div>' +
-            '<div class="ndsp">' + spTile(l, a) + '</div>' +
-            '<div class="ndt"><div class="ndc"><div class="ndcap">' + stepper(l.g, 0, a) + '</div><div class="ndrw">' + slot(0, a, 'o', 'Starter') + '</div></div>' +
-            '<div class="ndc"><div class="ndcap">' + stepper(l.g, 1, b) + '</div><div class="ndrw">' + slot(a, a + b, 'o', 'Backup') + '</div></div>' +
-            (oth.length ? '<div class="ndc"><div class="ndcap"><span class="ndst"><span>Others</span></span></div><div class="ndrw">' + oth.map((r, q) => mk(r, a + b + q, 'o')).join('') + '</div></div>' : '') + '</div>' +
-            '<div class="ndt ndb"><div class="ndc"><div class="ndcap"><span class="ndst"><span>Top ' + l.top.length + ' by Goals Above Replacement</span></span></div><div class="ndrw">' + l.top.map((r, q) => mk(r, q, 't')).join('') + '</div></div></div></div>'; }).join(''); };
-      fb.bind(v, () => draw());
-      host.addEventListener('mousemove', ev => { const t = ev.target.closest && ev.target.closest('.ndp:not(.nde)'); if (!t) { hideTip(); return; } const l = lines[+t.closest('.ndr').dataset.k], kind = t.dataset.r[0], i = +t.dataset.r.slice(1);
-        showTip(ev, playerBars(kind === 'o' ? l.own[i] : l.top[i], null)); });
-      host.addEventListener('mouseleave', hideTip);
-      host.addEventListener('click', ev => { const b = ev.target.closest && ev.target.closest('button[data-d]'); if (b) { const g = b.dataset.g, k = +b.dataset.k; SL[g][k] = Math.max(k === 0 ? 1 : 0, Math.min(6, SL[g][k] + +b.dataset.d)); save(); draw(); return; }
-        const l = ev.target.closest && ev.target.closest('[data-go]'); if (l) location.hash = l.dataset.go; });
-      mountLineupEditor(v.querySelector('.ndlineup'));
+    const { TM, N, me, ord, nth, qtile } = teamModel();
+    const defaults = META.slots || { GK: [1, 1], CB: [2, 1], 'FB/WB': [2, 2], 'CM/DM': [2, 2], 'Wide/AM': [3, 2], ST: [1, 1] };
+    const draft = squadDraft(defaults);
+    const st = { sort: 'need' };
+    const names = { starters: 'Starters', backups: 'Backups', others: 'Others' };
+    const lines = GROUPS.map(g => {
+      const value = t => t.groups[g], rank = ord(value);
+      return { g, rank, pc: teamPct(value(me), TM.map(value)), tile: qtile(rank, value),
+        top: LEAGUE.filter(r => r.grp === g && !r.club).sort((a, b) => b.gar - a.gar).slice(0, 3) };
+    });
+    const fb = filterBar(st, [{ k: 'sort', label: 'Sort', opts: [['need', 'Biggest Need'], ['pos', 'Position Order']] }], rampStrip());
+    const recovery = Array.isArray(savedLineup.starters) && !hasManualXI ? ' Your saved XI is incomplete in this export.' : '';
+    v.innerHTML = '<div class="page ndpg" style="grid-template-rows:auto auto auto 1fr;grid-template-columns:minmax(0,1fr)">' +
+      ph('Squad Planner', 'Drag a player onto a card to swap, or into a lane to move. You can also select a player and then a destination.' + recovery) +
+      '<div class="ndfb">' + fb.html + '<div class="ndsum"></div></div>' +
+      '<div class="ndpending" hidden><span role="status"></span><div><button type="button" data-commit>Commit</button>' +
+      '<button type="button" data-cancel>Cancel</button></div></div>' +
+      '<div class="card fill ndw"><div class="ndh"><span>Position Group</span><span>Starters Percentile</span><span>' +
+      esc(META.club) + ' Squad</span><span>Best in the League</span></div><div class="ndl"></div></div></div>';
+    const host = v.querySelector('.ndl'), sum = v.querySelector('.ndsum'), pending = v.querySelector('.ndpending');
+    const status = pending.querySelector('[role="status"]');
+    const own = CLUB.map((r, i) => ({ r, i })).sort((a, b) => b.r.min - a.r.min);
+    const badge = pc => {
+      const t = qTier(pc);
+      return '<b style="background:' + t.bg + ';color:' + t.fg + '">' + nthP(pc) + '</b>';
+    };
+    const caption = r => '<span class="nm">' + esc(r.name) + (r.low ? ' *' : '') + '</span>';
+    const player = ({ r, i }) => '<button type="button" class="ndp ndplayer" draggable="true" aria-pressed="false" data-player="' + i +
+      '" title="' + esc(r.name) + '">' + badge(posPct(r)) + caption(r) + '<small>' + f0(r.min) +
+      ' min</small><span class="ndgrip" aria-hidden="true">&#8942;</span></button>';
+    const target = (r, i) => '<div class="ndp" data-top="' + i + '">' + badge(posPct(r)) + caption(r) + '<small>' + esc(r.team) +
+      (r.wlo == null ? '' : ' &middot; ' + kfmt(wageMid(r))) +
+      (r.ts === 'Listed' ? ' &middot; <em>Transfer Listed</em>' : r.ls === 'Listed' ? ' &middot; <em>Loan Listed</em>' : '') + '</small></div>';
+    const lane = (g, key, rows, count) => {
+      const controls = key === 'backups' ? '<button data-backups="-1" aria-label="Fewer backup slots">&minus;</button><b class="num">' + count +
+        '</b><button data-backups="1" aria-label="More backup slots">+</button>' : key === 'starters' ? '<b class="num">' + count + '</b>' : '';
+      return '<div class="ndc" data-group="' + g + '" data-lane="' + key + '"><div class="ndcap"><span class="ndst"><span>' +
+        names[key] + '</span>' + controls + '</span></div><div class="ndrw">' + rows.map(player).join('') +
+        '<button type="button" class="nddestination' + (rows.length ? ' ndhasplayers' : '') + '" aria-label="Move to ' + g + ' ' + names[key] +
+        '">' + (rows.length ? 'Move here' : 'Drop player here') + '</button></div></div>';
+    };
+    const draw = () => {
+      const current = lines.map(l => {
+        const squad = own.filter(({ i }) => draft.at(i).group === l.g);
+        const members = Object.fromEntries(Object.keys(names).map(k => [k, squad.filter(({ i }) => draft.at(i).lane === k)]));
+        const a = draft.plannedStarters(l.g), b = draft.slots(l.g)[1];
+        const missing = Math.max(0, a - members.starters.length) + Math.max(0, b - members.backups.length);
+        return { ...l, members, a, b, missing };
+      });
+      const sorted = current.slice().sort((a, b) => st.sort === 'need' ? b.missing - a.missing || a.pc - b.pc : GROUPS.indexOf(b.g) - GROUPS.indexOf(a.g));
+      const total = d3.sum(current, l => l.a + l.b), short = d3.sum(current, l => l.missing);
+      sum.innerHTML = num(total - short) + ' of ' + num(total) + ' slots filled &middot; <b>' + (short ? short + ' missing' : 'none missing') + '</b>';
+      pending.hidden = !draft.changed();
+      const xi = d3.sum(current, l => l.members.starters.length);
+      status.textContent = xi + ' of 11 starters selected. Position ratings update on commit.';
+      host.innerHTML = sorted.map(l => {
+        const pc = d3.mean(l.members.starters, ({ r }) => posPct(r)), tier = pc == null ? null : qTier(pc);
+        const starters = tier ? '<div class="ndsb" style="background:' + tier.bg + ';color:' + tier.fg + '"><b class="num">' +
+          Math.round(pc) + '</b><small>' + tier.name + '</small></div>' : '<span class="mute">&ndash;</span>';
+        return '<div class="ndr" data-group="' + l.g + '"><div class="ndg"><span class="ndn lk" data-go="grp-' + slug(l.g) +
+          '"><i class="sw" style="background:' + grpColor(l.g) + '"></i>' + l.g + ' &rsaquo;</span><div class="ovr">' + l.tile +
+          '<span>' + nth(l.rank) + ' of ' + N + '</span></div><span class="ndcnt' + (l.missing ? ' bad' : '') + '">' +
+          (l.missing ? l.missing + (l.missing === 1 ? ' slot missing' : ' slots missing') : 'Squad covered') + '</span></div>' +
+          '<div class="ndsp">' + starters + '</div><div class="ndt">' + lane(l.g, 'starters', l.members.starters, l.a) +
+          lane(l.g, 'backups', l.members.backups, l.b) + lane(l.g, 'others', l.members.others) +
+          '</div><div class="ndt ndb"><div class="ndc"><div class="ndcap">Top ' + l.top.length +
+          ' by Goals Above Replacement</div><div class="ndrw">' + l.top.map(target).join('') + '</div></div></div></div>';
+      }).join('');
+    };
+    const offsets = () => ({ top: host.scrollTop, group: host.querySelector(':focus')?.closest('.ndr')?.dataset.group });
+    const redraw = ({ top, group } = offsets(), playerIndex) => {
       draw();
+      host.scrollTop = top;
+      if (playerIndex != null) host.querySelector('[data-player="' + playerIndex + '"]')?.focus({ preventScroll: true });
+      else if (group) host.querySelector('.ndr[data-group="' + group + '"] [data-backups]')?.focus({ preventScroll: true });
+    };
+    const clearMove = bindSquadMoves(host, (i, dest) => { draft.move(i, dest); redraw(offsets(), i); });
+    fb.bind(v, () => { clearMove(); draw(); });
+    host.addEventListener('mousemove', ev => {
+      if (host.classList.contains('ndpicked') || ev.buttons) return;
+      const ownCard = ev.target.closest('[data-player]'), topCard = ev.target.closest('[data-top]');
+      const line = topCard && lines.find(l => l.g === topCard.closest('.ndr').dataset.group);
+      const r = ownCard ? CLUB[+ownCard.dataset.player] : line?.top[+topCard.dataset.top];
+      if (r) showTip(ev, playerBars(r, null));
+      else hideTip();
+    });
+    host.addEventListener('mouseleave', hideTip);
+    host.addEventListener('click', ev => {
+      const b = ev.target.closest('[data-backups]');
+      if (b) {
+        clearMove();
+        draft.adjustBackups(b.closest('[data-group]').dataset.group, +b.dataset.backups);
+        redraw();
+      }
+      const l = ev.target.closest('[data-go]');
+      if (l) location.hash = l.dataset.go;
+    });
+    pending.querySelector('[data-cancel]').addEventListener('click', () => { draft.cancel(); clearMove(); redraw(); });
+    pending.querySelector('[data-commit]').addEventListener('click', () => {
+      const error = draft.commit();
+      if (error) status.textContent = error;
+    });
+    draw();
   };
   PAGE.targets = function (v) {
       /* Targets: league players for the club to look at, with availability (transfer list, loan list), cost, wage, wage demand and contract. */

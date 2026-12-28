@@ -118,10 +118,10 @@
     const starters = validXI(planned) ? planned : automaticXI(CLUB.filter(availableForXI));
     return META.teams.map(t => {
       const xs = t.club ? starters : null;
-      const xi = xs ? Object.fromEntries(Object.keys(garFields).map(k => [k, d3.sum(xs, r => r[k])])) : t.xi;
+      const xi = xs ? Object.fromEntries(Object.keys(garFields).map(k => [k, d3.sum(xs, r => r[garFields[k]])])) : t.xi;
       if (!xi) return null;
       return { team: t.team, club: t.club, n: xs ? xs.length : xi.n,
-        total: xs ? d3.sum(xs, r => r.gar) : xi.gar, gs: xi.gs, gc: xi.gc, gp: xi.gp, gg: xi.gg,
+        gs: xi.gs, gc: xi.gc, gp: xi.gp, gg: xi.gg,
         lineup: xs ? (hasManualXI ? 'Chosen lineup' : 'Planner lineup') : 'Estimated lineup' };
     }).filter(Boolean);
   }
@@ -141,6 +141,8 @@
       const oldRep = META.repl[from], newRep = META.repl[to], weight = r.min / 90;
       for (const [key, field] of Object.entries(garFields)) {
         const change = oldRep[field] - newRep[field];
+        team.raw_groups[from][key] -= r[field] * weight;
+        team.raw_groups[to][key] += r[field] * weight;
         team.gcomp[from][key] -= r[key] * weight;
         team.rep[key] -= change * weight;
         team[key] += change * weight;
@@ -884,22 +886,20 @@
 /* 38_teams_keepers.js: Team bars and keeper dots. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   /* Team bars. In a narrow card each club gets a line with name, tier and value, and a full-width bar under it, sized so every club fits the screen;
      when that leaves under 36px a club (mini) everything goes on one line: name, bar, and the value on its tier colour. */
-  const teamBarRows = mode => mode === 'xi' ? lineupTeamRows().filter(t => t.n === 11) :
-    META.teams.map(t => {
-      const factor = 990 / t.minutes;
-      return { ...t, ...Object.fromEntries(['total', ...Object.keys(garFields)].map(k => [k, t[k] * factor])) };
-    });
+  const teamBarRows = mode => mode === 'xi' ? centerTeamComponents(lineupTeamRows().filter(t => t.n === 11)) : teamModel().TM;
   function teams(el, st) {
-    const rows = teamBarRows(st.mode).sort((a, b) => b[st.sort] - a[st.sort]);
+    const all = teamBarRows(st.mode);
+    const values = k => all.flatMap(t => t[k] == null ? [] : [t[k]]);
+    const rows = all.filter(t => t[st.sort] != null).sort((a, b) => b[st.sort] - a[st.sort]);
     if (!rows.length) {
-      el.innerHTML = '<p class="hint">No complete starting lineups in this export.</p>';
+      el.innerHTML = '<p class="hint">No clubs have enough data for this measure.</p>';
       return;
     }
     const nar = el.clientWidth < 700, room = nar ? (el.style.height = '', snapRoom(el) || el.clientHeight) : 0, rowH = room ? Math.max(21, Math.min(76, (room - 28) / rows.length)) : 66, mini = nar && rowH < 36, nm = { t: 2, r: mini ? 66 : 6, b: 26, l: mini ? 122 : 6 };
     el.style.height = nar ? nm.t + nm.b + rows.length * rowH + 'px' : '';
     const svg = svgIn(el), W = el.clientWidth, H = el.clientHeight;
     const unit = st.mode === 'xi' ? 'per starting XI match' : 'per 990 minutes';
-    const N = rows.length, rk = (k, r) => 1 + rows.filter(q => q[k] > r[k]).length, pcOf = (k, r) => teamPct(r[k], rows.map(q => q[k])), zOf = (k, r) => teamZ(r[k], rows.map(q => q[k])), nth = n => nthP(n);
+    const N = rows.length, rk = (k, r) => 1 + values(k).filter(x => x > r[k]).length, pcOf = (k, r) => teamPct(r[k], values(k)), zOf = (k, r) => teamZ(r[k], values(k)), nth = n => nthP(n);
     const cw = W < 1000 ? 180 : 215, m = nar ? nm : { t: 30, r: 70, b: 28, l: cw + 156 }, step = nar ? rowH : Math.min(88, (H - m.t - m.b) / N);
     let lo = 0, hi = 0;
     rows.forEach(r => { let p = 0, q = 0; COMPS.forEach(c => { const v = r[c[0]]; if (v >= 0) p += v; else q += v; }); hi = Math.max(hi, p); lo = Math.min(lo, q); });
@@ -909,9 +909,9 @@
     gridLines(g, x, 0, 0, m.t, m.t + N * step, true, xt);
     axisX(g, (sym ? d3.axisBottom(x).tickValues(xt).tickFormat(symFmt) : d3.axisBottom(x).ticks(nar ? 4 : 6)), m.t + N * step + 4, false);
     g.append('line').attr('class', 'zero').attr('x1', x(0)).attr('x2', x(0)).attr('y1', m.t).attr('y2', m.t + N * step);
-    const tip = r => { const items = COMPS.filter(c => c[2] !== 'keeper' || r.gg).map(c => ({ n: c[1], d: r[c[0]], p: pcOf(c[0], r), k: c[0] })).concat([{ n: 'Above Replacement', d: r.total, p: pcOf('total', r), tot: true, k: 'total' }]);
-      items.forEach(q => { const t = teamTier(q.p); q.c = t.bg; q.t = t.name + ', ' + nth(rk(q.k, r)) + ' of ' + N + ' clubs (z ' + s2(zOf(q.k, r)) + ')'; });
-      return tipBox({ title: esc(r.team), sub: r.lineup || num(r.n) + ' players &middot; ' + num(f0(r.minutes)) + ' minutes', lead: 'Goals Above Replacement ' + unit, rows: items,
+    const tip = r => { const items = COMPS.filter(c => r[c[0]] != null).map(c => ({ n: c[1], d: r[c[0]], p: pcOf(c[0], r), k: c[0] })).concat(r.total == null ? [] : [{ n: 'Total vs League Average', d: r.total, p: pcOf('total', r), tot: true, k: 'total' }]);
+      items.forEach(q => { const t = teamTier(q.p); q.c = t.bg; q.t = t.name + ', ' + nth(rk(q.k, r)) + ' of ' + values(q.k).length + ' clubs (z ' + s2(zOf(q.k, r)) + ')'; });
+      return tipBox({ title: esc(r.team), sub: r.lineup || num(r.n) + ' players &middot; ' + num(f0(r.minutes)) + ' minutes', lead: 'Contribution vs League Average ' + unit, rows: items,
         note: r.lineup ? (r.club ? 'Sum of the eleven players&rsquo; per-90 rates from Squad Planner.' :
           'Sum of the per-90 rates of the highest-minute keeper and ten highest-minute outfield players.') :
           'Scaled to 990 minutes so clubs with different minutes compare.' }); };
@@ -923,7 +923,7 @@
       if (!nar && step >= 34) row.append('text').attr('class', 'sub').attr('x', 0).attr('y', y + step / 2 + 13).style('font-weight', 700).text(r.lineup || r.n + ' players \u00B7 ' + f0(r.minutes) + ' min');
       const pc = pcOf(st.sort, r), t = teamTier(pc);
       row.append('rect').attr('x', tx).attr('y', ty - th / 2).attr('width', tw).attr('height', th).attr('fill', t.bg || 'var(--dim)').style('cursor', 'help')
-        .on('mousemove', ev => showTip(ev, tierTip(r[st.sort], rows.map(q => q[st.sort]), rk(st.sort, r), unit, r.team, ({ total: 'Goals Above Replacement', gs: 'Scoring', gc: 'Creating', gp: 'Preventing', gg: 'Goalkeeping' })[st.sort]))).on('mouseleave', hideTip);
+        .on('mousemove', ev => showTip(ev, tierTip(r[st.sort], values(st.sort), rk(st.sort, r), unit, r.team, ({ total: 'Contribution vs League Average', gs: 'Scoring', gc: 'Creating', gp: 'Preventing', gg: 'Goalkeeping' })[st.sort]))).on('mouseleave', hideTip);
       row.append('text').attr('class', 'cellv').attr('x', tx + tw / 2).attr('y', ty).attr('dy', '.35em').attr('text-anchor', 'middle').attr('fill', t.fg || 'var(--ink)').style('font-size', '12px').style('pointer-events', 'none').text(mini ? s2(r[st.sort]) : tiny ? t.name : t.name + ' \u00B7 ' + nth(rk(st.sort, r)));
       let pos = 0, neg = 0;
       COMPS.forEach(c => {
@@ -933,9 +933,9 @@
           .on('mousemove', ev => showTip(ev, tip(r))).on('mouseleave', hideTip);
         if (v >= 0) pos += v; else neg += v;
       });
-      if (!mini) row.append('text').attr('class', 'val').attr('x', nar ? W - 6 : x(Math.max(pos, 0)) + 8).attr('y', ty).attr('dy', '.35em').attr('text-anchor', nar ? 'end' : 'start').text(s2(nar ? r[st.sort] : r.total));
+      if (!mini) row.append('text').attr('class', 'val').attr('x', nar ? W - 6 : x(Math.max(pos, 0)) + 8).attr('y', ty).attr('dy', '.35em').attr('text-anchor', nar ? 'end' : 'start').text((nar ? s2(r[st.sort]) : r.total == null ? '\u2013' : s2(r.total)));
     });
-    svg.attr('aria-label', 'Team Goals Above Replacement by component');
+    svg.attr('aria-label', 'Team contribution against the league average by component');
   }
 
   /* Keepers: expected goals prevented per 90, best first, one row per keeper. Replacement line with the same red/green tint as the strips; dots coloured by percentile among eligible league keepers. st = { view: 'raw' | 'gar' }. */
@@ -1123,22 +1123,62 @@
   /* ---------- pages ---------- */
 /* 42_models_dotpage.js: Team model, dot pages and the pair pages. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   const med = a => d3.median(a);
-  /* shared per-match team model: every club's value scaled to 11 players x 90 minutes, with rank and class helpers */
+  const TEAM_METHOD = 'Raw player contributions weighted by minutes, scaled to 990 club player-minutes and compared with the league average. Incomplete exports can affect estimates.';
+  const TEAM_KEEPER_NOTE = ' Keeper and total figures require sufficient goalkeeper coverage.';
+  const TEAM_GROUP_NOTE = ' Groups use best positions or saved assignments and the whole club?s minutes.';
+  const TEAM_KEYS = ['gs', 'gc', 'gp', 'gg'];
+  const teamValue = x => x == null ? '&ndash;' : s2(x);
   const slug = g => g.toLowerCase().replace('/', '-');
+
+  function centerTeamComponents(rows) {
+    const means = Object.fromEntries(TEAM_KEYS.map(k => [k, d3.mean(rows, t => t[k])]));
+    return rows.map(t => {
+      const row = { ...t };
+      TEAM_KEYS.forEach(k => { row[k] = t[k] == null ? null : t[k] - means[k]; });
+      row.total = TEAM_KEYS.some(k => row[k] == null) ? null : d3.sum(TEAM_KEYS, k => row[k]);
+      return row;
+    });
+  }
+
   function teamModel() {
-    const TM = META.teams.map(t => { const f = 990 / t.minutes, o = { team: t.team, club: t.club, total: t.total * f, gs: t.gs * f, gc: t.gc * f, gp: t.gp * f, gg: t.gg * f, groups: {}, wi: {}, rep: {} };
-      Object.keys(t.wi).forEach(k => { o.wi[k] = t.wi[k] * f; }); o.wi.xgp = t.wi_gk * f; Object.keys(t.rep).forEach(k => { o.rep[k] = t.rep[k] * f; });
-      GROUPS.forEach(g => { o.groups[g] = (t.groups[g] || 0) * f; o.gc2 = o.gc2 || {}; o.gc2[g] = {}; ['gs', 'gc', 'gp', 'gg'].forEach(c => { o.gc2[g][c] = (t.gcomp[g][c] || 0) * f; }); }); return o; });
-    const N = TM.length, me = TM.find(t => t.club), ord = (val) => 1 + TM.filter(t => val(t) > val(me)).length;
-    const pctOf = rk => N > 1 ? (N - rk) / (N - 1) * 100 : 50;
+    const raw = META.teams.map(t => {
+      const factor = 990 / t.minutes;
+      const wi = Object.fromEntries(Object.entries(t.wi).map(([k, value]) => [k, value * factor]));
+      wi.xgp = t.keeper_covered ? t.wi_gk * factor : null;
+      const gc2 = Object.fromEntries(GROUPS.map(g => [g, Object.fromEntries(TEAM_KEYS.map(k =>
+        [k, g === 'GK' && k === 'gg' && !t.keeper_covered ? null : t.raw_groups[g][k] * factor]))]));
+      const categories = Object.fromEntries(Object.entries(SUBS).map(([k, inputs]) =>
+        [k, k === 'gg' ? wi.xgp : d3.sum(inputs, ([, input]) => wi[input])]));
+      return { team: t.team, club: t.club, n: t.n, minutes: t.minutes, wi, gc2, ...categories };
+    });
+    const byGroup = Object.fromEntries(GROUPS.map(g => [g, centerTeamComponents(raw.map(t => t.gc2[g]))]));
+    const TM = centerTeamComponents(raw).map((t, i) => {
+      const gc2 = Object.fromEntries(GROUPS.map(g => [g, byGroup[g][i]]));
+      const groups = Object.fromEntries(GROUPS.map(g => [g, gc2[g].total]));
+      return { ...t, gc2, groups };
+    });
+    const me = TM.find(t => t.club), N = TM.length;
+    const pool = fn => TM.filter(t => fn(t) != null);
+    const rank = (fn, t = me) => fn(t) == null ? null : 1 + pool(fn).filter(q => fn(q) > fn(t)).length;
     const nth = n => n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
-    const chip = (rk, fn) => { const p = fn ? teamPct(fn(me), TM.map(fn)) : pctOf(rk), t = teamTier(p), z = fn ? teamZ(fn(me), TM.map(fn)) : null; return '<span class="chip" style="' + (t.bg ? 'background:' + t.bg + ';color:' + t.fg + ';border-color:transparent' : 'color:var(--ink)') + '" ' + (fn ? 'data-ctip="' + esc(tierTip(fn(me), TM.map(fn), rk, 'per match')) + '"' : 'title="' + t.name + ', ' + nth(rk) + ' of ' + N + ' clubs"') + '>' + t.name + '</span>'; };
-    const strip = (val, w, h) => { const vs = TM.map(val), mn = Math.min(...vs, 0), mx = Math.max(...vs, 0), pad = (mx - mn) * 0.04 || 0.05, lo = mn - pad, hi = mx + pad, pc = x => ((x - lo) / (hi - lo) * 100).toFixed(2) + '%';
-      const dot = (t, me_) => { const x = val(t), rk = 1 + TM.filter(u => val(u) > x).length, tr = teamTier(teamPct(x, vs));
-        return '<i class="sd' + (me_ ? ' me' : '') + '" style="left:' + pc(x) + ';background:' + tr.bg + '" data-tip="' + esc(tierTip(x, vs, rk, 'per match', t.team)) + '"></i>'; };
-      return '<div class="sdw" style="height:' + h + 'px"><b class="sl"></b><b class="sz" style="left:' + pc(0) + '"></b>' + TM.filter(t => !t.club).map(t => dot(t, false)).join('') + dot(me, true) + '</div>'; };
-    const qtile = (rk, fn) => { const vs = TM.map(fn), p = teamPct(fn(me), vs), t = teamTier(p); return tierTag(t, t.name + '<span class="num">' + Math.round(p) + '</span>', ' data-ctip="' + esc(tierTip(fn(me), vs, rk, 'per match')) + '"'); };
-    return { TM, N, me, ord, pctOf, nth, chip, strip, qtile };
+    const rankText = fn => rank(fn) == null ? 'Unavailable' : nth(rank(fn)) + ' of ' + pool(fn).length;
+    const unit = 'per 990 player-minutes';
+    const strip = (fn, w, h) => {
+      const clubs = pool(fn), vs = clubs.map(fn), mn = Math.min(...vs, 0), mx = Math.max(...vs, 0);
+      const pad = (mx - mn) * 0.04 || 0.05, lo = mn - pad, hi = mx + pad;
+      const pc = x => ((x - lo) / (hi - lo) * 100).toFixed(2) + '%';
+      const dot = t => {
+        const x = fn(t), tr = teamTier(teamPct(x, vs));
+        return '<i class="sd' + (t.club ? ' me' : '') + '" style="left:' + pc(x) + ';background:' + tr.bg + '" data-tip="' + esc(tierTip(x, vs, rank(fn, t), unit, t.team)) + '"></i>';
+      };
+      return '<div class="sdw" style="height:' + h + 'px"><b class="sl"></b><b class="sz" style="left:' + pc(0) + '"></b>' + clubs.map(dot).join('') + '</div>';
+    };
+    const qtile = (rk, fn) => {
+      if (rk == null) return '&ndash;';
+      const vs = pool(fn).map(fn), p = teamPct(fn(me), vs), t = teamTier(p);
+      return tierTag(t, t.name + '<span class="num">' + Math.round(p) + '</span>', ' data-ctip="' + esc(tierTip(fn(me), vs, rk, unit)) + '"');
+    };
+    return { TM, N, me, ord: rank, rankText, nth, strip, qtile, pool };
   }
   const SUBS = { gs: [['Goals', 'score', 1]], gc: [['Expected assists', 'xa', 1], ['Progressive passes', 'pr', 0.025], ['Dribbles', 'drb', 0.025]],
     gp: [['Possessions won', 'pw', 0.01], ['Tackles', 'tck', 0.01], ['Headers won', 'hw', 0.005], ['Clearances', 'clr', 0.005], ['Shots blocked', 'blk', 0.005]], gg: [['Expected goals prevented', 'xgp', 1]] };
@@ -1353,30 +1393,33 @@
 /* 50_page_team_war.js: Pages: Team Overview, breakdown detail, WAR Explanation. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   PAGE.team = function (v) {
       /* Team Overview: club scorecard. Tier tiles and dots use the club tier colours (bell curve fitted to the clubs, see Team Bars). */
-      const { TM, N, me, ord, nth, qtile, strip } = teamModel();
-      const KP = [['Goals Above Replacement', t => t.total, 'teams', 'Team Bars'], ['Scoring', t => t.gs, 'cat-gs', 'Breakdown'], ['Creating', t => t.gc, 'cat-gc', 'Breakdown'], ['Preventing', t => t.gp, 'cat-gp', 'Breakdown'], ['Keeper', t => t.gg, 'cat-gg', 'Breakdown']];
+      const { me, ord, rankText, qtile, strip, pool } = teamModel();
+      const KP = [['Contribution vs League Average', t => t.total, 'teams', 'Team Bars'], ['Scoring', t => t.gs, 'cat-gs', 'Breakdown'], ['Creating', t => t.gc, 'cat-gc', 'Breakdown'], ['Preventing', t => t.gp, 'cat-gp', 'Breakdown'], ['Keeper', t => t.gg, 'cat-gg', 'Breakdown']];
       const kp = KP.map(k => ({ name: k[0], val: k[1](me), rk: ord(k[1]), fn: k[1], go: k[2], link: k[3] }));
-      const parts = kp.slice(1), best = parts.slice().sort((a, b) => a.rk - b.rk || b.val - a.val)[0], worst = parts.slice().sort((a, b) => b.rk - a.rk || a.val - b.val)[0];
-      const tile = (k, wide) => statTile({ title: k.name, value: s2(k.val), tag: qtile(k.rk, k.fn), rank: nth(k.rk) + ' of ' + N, strip: strip(k.fn, 0, 24), link: { go: k.go, text: k.link }, wide });
+      const tile = (k, wide) => statTile({ title: k.name, value: teamValue(k.val), tag: qtile(k.rk, k.fn), rank: rankText(k.fn), strip: strip(k.fn, 0, 24), link: { go: k.go, text: k.link }, wide });
       const tiles = tile(kp[0], true) + '<div class="ovk4">' + kp.slice(1).map(k => tile(k)).join('') + '</div>';
-      const avg = f => d3.mean(TM.filter(t => !t.club), f), pfRows = [['Scoring', 'gs', 'score'], ['Creating', 'gc', 'create'], ['Preventing', 'gp', 'prevent'], ['Keeper', 'gg', 'keeper']].map(c => ({ n: c[0], k: c[1], d: me[c[1]] - avg(t => t[c[1]]), c: T.palette[c[2]] }));
-      const totD = me.total - avg(t => t.total);
-      const breakdown = k => { const others = TM.filter(t => !t.club), av = f => d3.mean(others, f), cat = pfRows.find(r => r.k === k);
-        const rows = SUBS[k].map(q => ({ n: q[0] + (q[2] !== 1 ? ' <span class="w">&times;' + q[2] + '</span>' : ''), d: me.wi[q[1]] - av(t => t.wi[q[1]]), c: cat.c }));
-        rows.push({ n: 'Position mix (replacement level)', d: -(me.rep[k] - av(t => t.rep[k])), c: 'var(--dim)' });
-        rows.push({ n: cat.n + ' above replacement', d: me[k] - av(t => t[k]), c: cat.c, tot: true });
-        return tipBox({ title: cat.n + ' Against the League Average', sub: esc(META.club) + ', goals per match. Right is better.', rows,
-          note: 'Each line is the weighted value of that action, summed over all players, minus the average of the other clubs. The position mix line is the replacement level taken off, which depends on where the minutes were played.' }); };
+      const pfRows = [['Scoring', 'gs', 'score'], ['Creating', 'gc', 'create'], ['Preventing', 'gp', 'prevent'], ['Keeper', 'gg', 'keeper']]
+        .map(([n, k, color]) => ({ n, k, d: me[k], c: T.palette[color] }));
+      const totD = me.total;
+      const breakdown = k => {
+        const cat = pfRows.find(r => r.k === k);
+        const rows = SUBS[k].map(([name, input]) => {
+          const fn = t => t.wi[input];
+          return { n: name, d: fn(me) == null ? null : fn(me) - d3.mean(pool(fn), fn), c: cat.c };
+        }).filter(r => r.d != null);
+        if (cat.d != null) rows.push({ n: 'Difference from league average', d: cat.d, c: cat.c, tot: true });
+        return tipBox({ title: cat.n + ' Against the League Average', rows, note: TEAM_METHOD });
+      };
       const mx = Math.max(0.01, Math.abs(totD), ...pfRows.map(r => Math.abs(r.d)));
-      const bar = (d, c) => '<div class="ovtrk"><u></u><i style="background:' + c + ';' + (d >= 0 ? 'left:50%;width:' : 'right:50%;width:') + (Math.abs(d) / mx * 50) + '%"></i></div>';
-      const barRows = pfRows.map(r => '<div class="ovrow" data-k="' + r.k + '"><span class="ovn lk" data-go="cat-' + r.k + '">' + r.n + ' &rsaquo;</span>' + bar(r.d, r.c) + '<span class="num">' + s2(r.d) + '</span></div>').join('') +
-        '<div class="ovrow tot"><span class="ovn">Goals Above Replacement</span>' + bar(totD, 'var(--ink)') + '<span class="num">' + s2(totD) + '</span></div>';
-      const grpRows = GROUPS.slice().reverse().map(g => { const f = t => t.groups[g], rk = ord(f); return '<div class="ovg"><span class="ovn lk" data-go="grp-' + slug(g) + '"><i class="sw" style="background:' + grpColor(g) + '"></i>' + g + ' &rsaquo;</span><span class="num">' + s2(f(me)) + '</span><span>' + nth(rk) + ' of ' + N + '</span><span>' + qtile(rk, f) + '</span>' + strip(f, 0, 22) + '</div>'; }).join('');
+      const bar = (d, c) => d == null ? '<div class="ovtrk"></div>' : '<div class="ovtrk"><u></u><i style="background:' + c + ';' + (d >= 0 ? 'left:50%;width:' : 'right:50%;width:') + (Math.abs(d) / mx * 50) + '%"></i></div>';
+      const barRows = pfRows.map(r => '<div class="ovrow" data-k="' + r.k + '"><span class="ovn lk" data-go="cat-' + r.k + '">' + r.n + ' &rsaquo;</span>' + bar(r.d, r.c) + '<span class="num">' + teamValue(r.d) + '</span></div>').join('') +
+        '<div class="ovrow tot"><span class="ovn">Total contribution</span>' + bar(totD, 'var(--ink)') + '<span class="num">' + teamValue(totD) + '</span></div>';
+      const grpRows = GROUPS.slice().reverse().map(g => { const f = t => t.groups[g], rk = ord(f); return '<div class="ovg"><span class="ovn lk" data-go="grp-' + slug(g) + '"><i class="sw" style="background:' + grpColor(g) + '"></i>' + g + ' &rsaquo;</span><span class="num">' + teamValue(f(me)) + '</span><span>' + rankText(f) + '</span><span>' + qtile(rk, f) + '</span>' + strip(f, 0, 22) + '</div>'; }).join('');
       v.innerHTML = '<div class="page" style="grid-template-rows:auto auto auto 1fr;grid-template-columns:minmax(0,1fr)">' + snapGroup(
-        ph('Team Overview', esc(META.club) + ' is ' + nth(kp[0].rk) + ' of ' + N + ' on Goals Above Replacement per match. Strongest part: ' + best.name.toLowerCase() + ' (' + nth(best.rk) + '). Weakest: ' + worst.name.toLowerCase() + ' (' + nth(worst.rk) + ').',
+        ph('Team Overview', TEAM_METHOD + TEAM_KEEPER_NOTE,
           '<div class="lgd">' + tierRamp() + '</div>') + tiles, 'ovs') +
-        '<div class="ovb">' + card({ snap: 'full', title: esc(META.club) + ' Against the League Average', hint: 'Each part, per match, minus the average of the other clubs. Right is better.', body: barRows }) +
-        card({ snap: 'full', title: 'By Position Group', hint: 'Goals Above Replacement per match for each group of players. Dots are clubs in their tier colour; ours is ringed, the tick is zero.',
+        '<div class="ovb">' + card({ snap: 'full', title: esc(META.club) + ' Against the League Average', hint: 'Each part uses the same league benchmark for every club.', body: barRows }) +
+        card({ snap: 'full', title: 'By Position Group', hint: 'Contribution versus the league average for each position group. Zero is the league average.',
           body: '<div class="ovg gh"><span>Group</span><span>Value</span><span>Rank</span><span>Tier</span><span>All Clubs</span></div>' + grpRows }) + '</div></div>';
       const pg = v.firstElementChild;
       pg.addEventListener('mousemove', ev => { const d = ev.target.closest && ev.target.closest('.sd'); const pf = ev.target.closest && ev.target.closest('.ovtrk') && ev.target.closest('.ovrow[data-k]'); if (pf) showTip(ev, breakdown(pf.dataset.k)); else if (d) showTip(ev, d.dataset.tip); else hideTip(); });
@@ -1384,10 +1427,10 @@
       pg.addEventListener('click', ev => { const l = ev.target.closest && ev.target.closest('[data-go]'); if (l) location.hash = l.dataset.go; });
   };
   PAGE.detail = function (v, kind, key) {
-      const M = teamModel(), { TM, N, me, ord, nth, qtile, strip } = M, back = '<a class="back" href="#team">&lsaquo; Team Overview</a>';
-      const CAT = { gs: ['Scoring', 'score', 'Goals scored'], gc: ['Creating', 'create', 'Chances made and play moved forward'], gp: ['Preventing', 'prevent', 'Ball won and chances stopped'], gg: ['Keeper', 'keeper', 'Saves above what the shots deserved'] };
-      const summary = (title, val, rk, fn) => statTile({ title, value: s2(val), tag: qtile(rk, fn), rank: nth(rk) + ' of ' + N, strip: strip(fn, 0, 24), wide: true });
-      const small = (title, fn, go) => { const rk = ord(fn); return statTile({ title, value: s2(fn(me)), tag: qtile(rk, fn), rank: nth(rk) + ' of ' + N, strip: strip(fn, 0, 24), link: go ? { go, text: 'Breakdown' } : null }); };
+      const M = teamModel(), { me, ord, rankText, qtile, strip } = M, back = '<a class="back" href="#team">&lsaquo; Team Overview</a>';
+      const CAT = { gs: ['Scoring', 'score', 'Goals scored.'], gc: ['Creating', 'create', 'xA + 0.025 ? (progressive passes + dribbles).'], gp: ['Preventing', 'prevent', '0.01 ? (possession wins + tackles) + 0.005 ? (headers won + clearances + shots blocked).'], gg: ['Keeper', 'keeper', 'Expected goals prevented.'] };
+      const summary = (title, val, rk, fn) => statTile({ title, value: teamValue(val), tag: qtile(rk, fn), rank: rankText(fn), strip: strip(fn, 0, 24), wide: true });
+      const small = (title, fn, go) => { const rk = ord(fn); return statTile({ title, value: teamValue(fn(me)), tag: qtile(rk, fn), rank: rankText(fn), strip: strip(fn, 0, 24), link: go ? { go, text: 'Breakdown' } : null }); };
       const first = (title, sub, sum, tiles) => snapGroup(ph(title, sub, back) + sum + '<div class="ovk4 n' + tiles.length + '">' + tiles.join('') + '</div>', 'ovs brk');
       const PG = '<div class="page" style="grid-template-rows:auto auto auto minmax(0,1fr);grid-template-columns:minmax(0,1fr)">';
       const tip = pg => { pg.addEventListener('mousemove', ev => { if (ev.target.closest && ev.target.closest('.chart')) return; const d = ev.target.closest && ev.target.closest('.sd'), r = ev.target.closest && ev.target.closest('.trk') && ev.target.closest('.pr');
@@ -1403,8 +1446,8 @@
         const list = rows => rows.map((r, i) => '<div class="pr' + (r.club ? ' mine' : '') + '" data-i="' + i + '"><span class="pn">' + esc(r.name) + (r.low ? ' *' : '') + '<small>' + esc(r.pos) + ' &middot; ' + esc(r.team) + ' &middot; ' + f0(r.min) + ' min</small></span><span class="pcc" style="background:' + qTier(grpPct(r, k)).bg + ';color:' + qTier(grpPct(r, k)).fg + '" title="' + qTier(grpPct(r, k)).name + '">' + nthP(grpPct(r, k)) + ' <small>in ' + esc(r.grp) + '</small></span><div class="trk"><u></u><i style="background:' + (qTier(grpPct(r, k)).bg) + ';' +
           (r[k] >= 0 ? 'left:50%;width:' : 'right:50%;width:') + (Math.abs(r[k]) / mx * 50) + '%"></i></div><span class="num">' + s2(r[k]) + '</span><span class="num raw">' + s2(r[RAW[k]]) + '</span></div>').join('');
         const lh = '<div class="plh"><span>Player</span><span>Position %ile</span><span>Adjusted per 90</span><span></span><span>Raw / 90</span></div>';
-        v.innerHTML = PG + first(c[0] + ' Breakdown', esc(META.club) + ' is ' + nth(ord(t => t[k])) + ' of ' + N + ' on ' + c[0].toLowerCase() + '. ' + c[2] + ', per match.',
-            summary(c[0] + ' Above Replacement', me[k], ord(t => t[k]), t => t[k]), subs.map(q => small(q[0] + (q[2] !== 1 ? '<i class="wt"> &times;' + q[2] + '</i>' : ''), t => t.wi[q[1]]))) +
+        v.innerHTML = PG + first(c[0] + ' Breakdown', c[2] + ' ' + TEAM_METHOD + (k === 'gg' ? TEAM_KEEPER_NOTE : ''),
+            summary(c[0] + ' vs League Average', me[k], ord(t => t[k]), t => t[k]), subs.map(q => small(q[0] + (q[2] !== 1 ? '<i class="wt"> &times;' + q[2] + '</i>' : ''), t => t.wi[q[1]]))) +
           '<div class="ovb">' + card({ snap: 'full', title: esc(META.club) + ' Players', hint: 'Above replacement per 90. Colours are percentiles in the position; * = under ' + f0(META.min_minutes) + ' minutes.', cls: 'dlist', body: lh + '<div class="plist sqs sc" id="pl1"></div>' }) +
           card({ snap: 'full', title: 'Best in the League', hint: filled ? 'The top ' + lead.length + ' on this measure. Ours are in bold.' : 'Everyone at or above the 80th percentile of their position. Ours are in bold.', cls: 'dlist', body: lh + '<div class="plist sqs sc" id="pl2"></div>' }) + '</div></div>';
         const sortable = (id, rows) => { const el = v.querySelector('#' + id), hd = el.previousElementSibling, sp = [0, 1, 2, 4].map(i => hd.children[i]), keys = ['name', 'pct', 'adj', 'raw'];
@@ -1423,11 +1466,11 @@
         v.firstElementChild._k = k; tip(v.firstElementChild); return;
       }
       /* position group */
-      const g = GROUPS.find(x => slug(x) === key), rp = META.repl[g];
+      const g = GROUPS.find(x => slug(x) === key);
       const fnG = t => t.groups[g], rkG = ord(fnG), comps = ['gs', 'gc', 'gp'].concat(g === 'GK' ? ['gg'] : []);
       const ours = CLUB.filter(r => r.grp === g).sort((a, b) => b.gar - a.gar), lead = LEAGUE.filter(r => r.grp === g).sort((a, b) => b.gar - a.gar);
-      v.innerHTML = PG + first(g + ' Breakdown', esc(META.club) + ' is ' + nth(rkG) + ' of ' + N + ' at ' + g + ', per match. Replacement level is ' + f2(rp.total) + ' per 90, from ' + rp.n + ' players.',
-          summary(g + ' Above Replacement', fnG(me), rkG, fnG), comps.map(cc => small(CAT[cc][0], t => t.gc2[g][cc], 'cat-' + cc))) +
+      v.innerHTML = PG + first(g + ' Breakdown', TEAM_METHOD + TEAM_GROUP_NOTE + (g === 'GK' ? TEAM_KEEPER_NOTE : ''),
+          summary(g + ' vs League Average', fnG(me), rkG, fnG), comps.map(cc => small(CAT[cc][0], t => t.gc2[g][cc], 'cat-' + cc))) +
         '<div class="ovb">' + card({ snap: ours.length < 5 ? '1/3' : ours.length < 8 ? '1/2' : 'full', title: esc(META.club) + ' ' + g + ' Players', hint: 'Goals Above Replacement per 90, split by category. Right is better.', legend: compLegend(ours), cls: 'fill', body: '<div class="chart" id="dc1"></div>' }) +
         card({ snap: ours.length < 5 ? '2/3' : ours.length < 8 ? '1/2' : 'full', title: 'Best ' + g + ' Players in the League', hint: lead.length + ' players with ' + f0(META.min_minutes) + '+ minutes, same split.', legend: compLegend(lead), cls: 'fill', body: '<div class="chart" id="dc2"></div>' }) + '</div></div>';
       mount(v.querySelector('#dc1'), el => divBars(el, ours, false, r => playerBars(r, null))); mount(v.querySelector('#dc2'), el => divBars(el, lead, false, r => playerBars(r, null)));
@@ -1661,8 +1704,8 @@
         { k: 'mode', label: 'Players', opts: [['p90', 'All Team Minutes'], ['xi', 'Starting Lineup']] },
         { k: 'axis', label: 'Bar axis', opts: [['lin', 'Linear'], ['sym', 'Compressed']] }
       ]);
-      v.innerHTML = cardPage('Team Bars', 'Point at or tap a club for its breakdown.',
-        [{ title: 'Goals Above Replacement', hint: '<span class="team-scope"></span>', filters: controls.html, sort: sortBar.html, legend: compLegend(META.teams), cls: 'fill', snap: 'page', body: '<div class="chart"></div>' },
+      v.innerHTML = cardPage('Team Bars', TEAM_METHOD + TEAM_KEEPER_NOTE + ' Starting lineups compare the sum of eleven raw per-90 rates with the average lineup.',
+        [{ title: 'Contribution vs League Average', hint: '<span class="team-scope"></span>', filters: controls.html, sort: sortBar.html, legend: compLegend(META.teams), cls: 'fill', snap: 'page', body: '<div class="chart"></div>' },
         { title: 'How Club Tiers Work', snap: 'full', cls: 'tiers', body: '<div class="tierg"><div class="tierw"></div><div class="chart tcv"></div></div>' }]);
       const ch = v.querySelector('.chart'), cv = v.querySelector('.tcv'), tx = v.querySelector('.tierw');
       const scope = v.querySelector('.team-scope');
@@ -1674,7 +1717,7 @@
           'Actual minutes, scaled to 990 per team match. Tiers follow the sort.';
       };
       const curve = () => {
-        const rr = teamBarRows(st.mode).map(t => ({ team: t.team, club: t.club, v: t[st.sort] }));
+        const rr = teamBarRows(st.mode).filter(t => t[st.sort] != null).map(t => ({ team: t.team, club: t.club, v: t[st.sort] }));
         const vals = rr.map(q => q.v), unit = st.mode === 'xi' ? 'starting XI per match' : 'per 990 minutes';
         if (rr.length < 3) {
           tx.textContent = 'At least three clubs are needed for the tier curve.';
@@ -2020,28 +2063,31 @@
         { id: 'gc', n: 'Creating', ins: [['xa', 'Expected assists'], ['pr', 'Progressive passes'], ['drb', 'Dribbles']] },
         { id: 'gp', n: 'Preventing', ins: [['pw', 'Possessions won'], ['tck', 'Tackles'], ['hw', 'Headers won'], ['clr', 'Clearances'], ['blk', 'Shots blocked']] },
         { id: 'gg', n: 'Keeper', ins: [['xgp', 'Expected goals prevented']] }];
-      const st = { mode: 'p90', view: 'all' };
-      const rows = () => META.teams.map(t => { const f = st.mode === 'p90' ? 990 / t.minutes : 1, o = { team: t.team, club: t.club, n: t.n, minutes: t.minutes, v: { total: t.total * f, gs: t.gs * f, gc: t.gc * f, gp: t.gp * f, gg: t.gg * f } };
-        Object.keys(t.wi).forEach(k => { o.v['i:' + k] = t.wi[k] * f; }); o.v['i:xgp'] = t.wi_gk * f; ['gs', 'gc', 'gp', 'gg'].forEach(c => { o.v['c:' + c] = o.v[c]; }); o.v['c:total'] = o.v.total; return o; });
-      const SL = { 'c:total': 'Goals Above Replacement', 'c:gs': 'Scoring', 'c:gc': 'Creating', 'c:gp': 'Preventing', 'c:gg': 'Keeper' }; BLOCKS.forEach(b => b.ins.forEach(q => { SL['i:' + q[0]] = q[1]; }));
+      const st = { view: 'all' };
+      const rows = () => teamModel().TM.map(t => {
+        const v = Object.fromEntries(['total', ...TEAM_KEYS].map(k => ['c:' + k, t[k]]));
+        Object.entries(t.wi).forEach(([k, value]) => { v['i:' + k] = value; });
+        return { ...t, v };
+      });
+      const SL = { 'c:total': 'Contribution vs League Average', 'c:gs': 'Scoring', 'c:gc': 'Creating', 'c:gp': 'Preventing', 'c:gg': 'Keeper' }; BLOCKS.forEach(b => b.ins.forEach(q => { SL['i:' + q[0]] = q[1]; }));
       let key = 'c:total', dir = -1, cur = [], nar = null, tight = false;
       /* Narrow cards show one group of columns at a time (st.view); wide ones show them all and hide the choice. */
       const fb = filterBar(st, [{ k: 'view', label: 'Show', opts: [['all', 'All Categories']].concat(BLOCKS.map(b => [b.id, b.n + ' in Detail'])) }]);
       const NCOL = () => st.view === 'all' ? [['c:total', 'Total']].concat(BLOCKS.map(b => ['c:' + b.id, b.id === 'gp' ? 'Prevent' : b.id === 'gc' ? 'Create' : b.id === 'gs' ? 'Score' : b.n])) : BLOCKS.filter(b => b.id === st.view).flatMap(b => [['c:' + b.id, 'Overall']].concat(b.ins.map(q => ['i:' + q[0], INSHORT[q[0]]])));
-      v.innerHTML = cardPage('Team Percentile Grid', 'Each club&rsquo;s percentile in the league, coloured by tier. Choose a heading to sort, or a cell for the numbers.', [{ snap: 'page', filters: fb.html, legend: tierRamp(), rotate: 'all 15 columns', cls: 'fill tgrid', body: '<div class="sqs"></div>' }]);
+      v.innerHTML = cardPage('Team Percentile Grid', TEAM_METHOD + TEAM_KEEPER_NOTE + ' Input columns show percentiles for the weighted actions.', [{ snap: 'page', filters: fb.html, legend: tierRamp(), rotate: 'all 15 columns', cls: 'fill tgrid', body: '<div class="sqs"></div>' }]);
       const host = v.querySelector('.sqs');
       const draw = () => {
-        const R = rows(), N = R.length, col = k => R.map(r => r.v[k]), cells = {};
+        const R = rows(), N = R.length, col = k => R.flatMap(r => r.v[k] == null ? [] : [r.v[k]]), cells = {};
         R.forEach(r => { Object.keys(r.v).forEach(k => { if (!cells[k]) { const vals = col(k); cells[k] = vals; } }); });
         const pc = (r, k) => teamPct(r.v[k], cells[k]), rank = (r, k) => 1 + R.filter(q => q.v[k] > r.v[k]).length;
-        const cmp = (a, b) => key === 'name' ? dir * a.team.localeCompare(b.team) : key === 'min' ? dir * (a.minutes - b.minutes) : dir * (a.v[key] - b.v[key]) || b.v['c:total'] - a.v['c:total'];
+        const cmp = (a, b) => key === 'name' ? dir * a.team.localeCompare(b.team) : key === 'min' ? dir * (a.minutes - b.minutes) : a.v[key] == null ? (b.v[key] == null ? 0 : 1) : b.v[key] == null ? -1 : dir * (a.v[key] - b.v[key]);
         const rs = cur = R.slice().sort(cmp);
         const ar = k => k === key ? (dir < 0 ? ' \u25BC' : ' \u25B2') : '', on = k => k === key ? 'on' : '';
         const sp = (k, t) => '<span data-k="' + k + '" class="' + on(k) + '">' + t + ar(k) + '</span>', th = (k, t, c) => '<th data-k="' + k + '" class="' + (c || '') + ' ' + on(k) + '">' + t + ar(k) + '</th>';
-        let h1 = '<tr><th rowspan="2" class="two l">' + sp('name', 'Club') + '<span class="sep">/</span>' + sp('min', 'Minutes') + '</th><th rowspan="2" class="' + on('c:total') + '" data-k="c:total">' + (tight ? 'Total' : 'Goals Above Replacement') + ar('c:total') + '</th>', h2 = '<tr>';
+        let h1 = '<tr><th rowspan="2" class="two l">' + sp('name', 'Club') + '<span class="sep">/</span>' + sp('min', 'Minutes') + '</th><th rowspan="2" class="' + on('c:total') + '" data-k="c:total">' + (tight ? 'Total' : 'Contribution vs League Average') + ar('c:total') + '</th>', h2 = '<tr>';
         BLOCKS.forEach(b => { h1 += '<th colspan="' + (b.ins.length + 1) + '" class="gh gb" style="--gc:' + T.palette[{ gs: 'score', gc: 'create', gp: 'prevent', gg: 'keeper' }[b.id]] + '">' + b.n + '</th>'; h2 += th('c:' + b.id, tight ? 'All' : 'Overall', 'gb') + b.ins.map(q => th('i:' + q[0], tight ? INSHORT[q[0]] : q[1])).join(''); });
         h1 += '</tr>'; h2 += '</tr>';
-        const cell = (r, k, cls) => { const p = pc(r, k), t = teamTier(p); return '<td class="sqn fill ' + (cls || '') + '" data-tt="' + k + '" style="background:' + t.bg + ';color:' + t.fg + '">' + Math.round(p) + '</td>'; };
+        const cell = (r, k, cls) => { if (r.v[k] == null) return '<td class="sqn">&ndash;</td>'; const p = pc(r, k), t = teamTier(p); return '<td class="sqn fill ' + (cls || '') + '" data-tt="' + k + '" style="background:' + t.bg + ';color:' + t.fg + '">' + Math.round(p) + '</td>'; };
         if (nar) {
           const cols = NCOL();
           host.innerHTML = '<table class="sq sq2 tg tgn numt"><thead><tr>' + th('name', 'Club', 'l') + cols.map(q => th(q[0], q[1])).join('') + '</tr></thead><tbody>' +
@@ -2246,7 +2292,7 @@
         (list.length ? ' ndhasplayers' : '') + '">Move here</button></div></details>';
     }
     function groupTable() {
-      const cells = ['Position group', 'Team tier', 'GAR / match', 'Starter percentile', 'Starters', 'Bench', 'Shared cover', 'Out of squad', 'Injured'];
+      const cells = ['Position group', 'Team tier', 'vs League Avg.', 'Starter percentile', 'Starters', 'Bench', 'Shared cover', 'Out of squad', 'Injured'];
       const body = GROUPS.map(g => {
         const own = rows.filter(({ i }) => positionGroup(draft.at(i).position) === g);
         const xi = own.filter(({ i }) => draft.at(i).lane === 'starters');
@@ -2256,12 +2302,12 @@
           draft.at(i).covers.some(p => positionGroup(p) === g)).length;
         const footer = ['backups', 'others', 'injured'].map(l => own.filter(({ i }) => draft.at(i).lane === l).length);
         return '<tr><th scope="row" style="--position-color:' + grpColor(g) + '">' + g + '</th><td data-label="Team tier">' +
-          model.qtile(model.ord(tierValue), tierValue) + '</td><td data-label="GAR per match">' + s2(tierValue(model.me)) + '</td><td data-label="Starter percentile">' +
+          model.qtile(model.ord(tierValue), tierValue) + '</td><td data-label="vs League Avg.">' + teamValue(tierValue(model.me)) + '</td><td data-label="Starter percentile">' +
           (pc == null ? '–' : plannerRating(pc)) + '</td><td data-label="Starters">' + xi.length + '</td><td data-label="Bench">' +
           footer[0] + '</td><td data-label="Shared cover">' + shared + '</td><td data-label="Out of squad">' + footer[1] +
           '</td><td data-label="Injured">' + footer[2] + '</td></tr>';
       }).join('');
-      return '<div class="ndanalysis"><table class="ndgroup-table"><thead><tr>' + cells.map(c => '<th scope="col">' + c + '</th>').join('') +
+      return '<div class="ndanalysis"><p class="hint">' + TEAM_METHOD + TEAM_GROUP_NOTE + '</p><table class="ndgroup-table"><thead><tr>' + cells.map(c => '<th scope="col">' + c + '</th>').join('') +
         '</tr></thead><tbody>' + body + '</tbody></table><p class="hint">Team tiers and player percentiles use the committed position groups. Shared cover counts each available player once per group.</p></div>';
     }
     function draw(focus) {
@@ -2502,20 +2548,20 @@
   };
   PAGE.clubcmp = function (v) {
       /* Club Comparison: two clubs side by side, every line as a tier tile on the same bell-curve method as Team Bars. */
-      const mdl = teamModel(), TM = mdl.TM, me = mdl.me, others = TM.filter(t => !t.club).sort((a, b) => b.total - a.total);
-      const st = { a: me.team, b: others[0].team };
+      const mdl = teamModel(), TM = mdl.TM, me = mdl.me, others = TM.filter(t => !t.club).sort((a, b) => (b.total ?? -Infinity) - (a.total ?? -Infinity));
+      const st = { a: me.team, b: others[0]?.team || me.team };
       const sv = store.get(LSK('clubcmp')); if (sv) ['a', 'b'].forEach(w => { if (TM.some(t => t.team === sv[w])) st[w] = sv[w]; });
-      const tot = TM.map(t => t.total), clubs = TM.slice().sort((a, b) => b.total - a.total).map(t => { const p = teamPct(t.total, tot), tr = teamTier(p); return [esc(t.team), esc(t.team) + ' ' + tierTag(tr, '<span class="num">' + Math.round(p) + '</span>')]; });
+      const tot = TM.flatMap(t => t.total == null ? [] : [t.total]), clubs = TM.slice().sort((a, b) => (b.total ?? -Infinity) - (a.total ?? -Infinity)).map(t => { if (t.total == null) return [esc(t.team), esc(t.team)]; const p = teamPct(t.total, tot), tr = teamTier(p); return [esc(t.team), esc(t.team) + ' ' + tierTag(tr, '<span class="num">' + Math.round(p) + '</span>')]; });
       const fb = filterBar(st, [{ k: 'a', label: 'Club', opts: clubs, menu: true }, { k: 'b', label: 'Against', opts: clubs, menu: true }]);
-      v.innerHTML = cardPage('Club Comparison', 'Two clubs side by side, per match. The middle bar points to the club that is ahead; a longer bar is a bigger gap.', [{ snap: 'page', filters: fb.html, cls: 'fill cmcard', body: '<div class="cmw sc"></div>' }]);
-      const rowsDef = [['Goals Above Replacement', t => t.total, 1], ['Scoring', t => t.gs, 0], ['Creating', t => t.gc, 0], ['Preventing', t => t.gp, 0], ['Keeper', t => t.gg, 0]].concat(GROUPS.slice().reverse().map(g => [g, t => t.groups[g], 2]));
+      v.innerHTML = cardPage('Club Comparison', TEAM_METHOD + TEAM_KEEPER_NOTE + TEAM_GROUP_NOTE, [{ snap: 'page', filters: fb.html, cls: 'fill cmcard', body: '<div class="cmw sc"></div>' }]);
+      const rowsDef = [['Contribution vs League Average', t => t.total, 1], ['Scoring', t => t.gs, 0], ['Creating', t => t.gc, 0], ['Preventing', t => t.gp, 0], ['Keeper', t => t.gg, 0]].concat(GROUPS.slice().reverse().map(g => [g, t => t.groups[g], 2]));
       const draw = () => {
         const A = TM.find(t => t.team === st.a), B = TM.find(t => t.team === st.b);
-        const tl = (t, val, nm) => { const vs = TM.map(val), pc = teamPct(val(t), vs), tr = teamTier(pc), rk = 1 + TM.filter(u => val(u) > val(t)).length; return tierTag(tr, '<em>' + tr.name + '</em><span class="num">' + Math.round(pc) + '</span>', ' data-ctip="' + esc(tierTip(val(t), vs, rk, 'per match', t.team, nm)) + '"'); };
-        const mx = Math.max(0.01, ...rowsDef.map(d => Math.abs(d[1](A) - d[1](B))));
-        v.querySelector('.cmw').innerHTML = '<div class="cmr cmh"><span></span><span class="cma">' + esc(A.team) + '</span><span></span><span class="cmb">' + esc(B.team) + '</span></div>' + rowsDef.map(d => { const a = d[1](A), b = d[1](B), df = a - b;
-          return (d[2] === 2 && d === rowsDef[5] ? '<div class="cmg">Position Groups</div>' : '') + '<div class="cmr' + (d[2] === 1 ? ' cmt' : '') + '"><span class="cml">' + d[0] + '</span><span class="cma">' + tl(A, d[1], d[0]) + '<b class="num">' + s2(a) + '</b></span>' +
-            '<span class="cmd"><u></u><i style="' + (df >= 0 ? 'right:50%;width:' : 'left:50%;width:') + (Math.abs(df) / mx * 50) + '%;background:' + 'var(--accent)' + '"></i></span><span class="cmb"><b class="num">' + s2(b) + '</b>' + tl(B, d[1], d[0]) + '</span></div>'; }).join('');
+        const tl = (t, val, nm) => { if (val(t) == null) return ''; const vs = mdl.pool(val).map(val), pc = teamPct(val(t), vs), tr = teamTier(pc), rk = 1 + TM.filter(u => val(u) > val(t)).length; return tierTag(tr, '<em>' + tr.name + '</em><span class="num">' + Math.round(pc) + '</span>', ' data-ctip="' + esc(tierTip(val(t), vs, rk, 'per 990 player-minutes', t.team, nm)) + '"'); };
+        const mx = Math.max(0.01, ...rowsDef.map(d => d[1](A) == null || d[1](B) == null ? 0 : Math.abs(d[1](A) - d[1](B))));
+        v.querySelector('.cmw').innerHTML = '<div class="cmr cmh"><span></span><span class="cma">' + esc(A.team) + '</span><span></span><span class="cmb">' + esc(B.team) + '</span></div>' + rowsDef.map(d => { const a = d[1](A), b = d[1](B), df = a == null || b == null ? 0 : a - b;
+          return (d[2] === 2 && d === rowsDef[5] ? '<div class="cmg">Position Groups</div>' : '') + '<div class="cmr' + (d[2] === 1 ? ' cmt' : '') + '"><span class="cml">' + d[0] + '</span><span class="cma">' + tl(A, d[1], d[0]) + '<b class="num">' + teamValue(a) + '</b></span>' +
+            '<span class="cmd"><u></u><i style="' + (df >= 0 ? 'right:50%;width:' : 'left:50%;width:') + (Math.abs(df) / mx * 50) + '%;background:' + 'var(--accent)' + '"></i></span><span class="cmb"><b class="num">' + teamValue(b) + '</b>' + tl(B, d[1], d[0]) + '</span></div>'; }).join('');
       };
       fb.bind(v, () => { store.set(LSK('clubcmp'), st); draw(); }); draw();
   };

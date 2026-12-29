@@ -96,39 +96,52 @@
   /* axisX(g, axis, y, keepLine, pad): bottom axis at y (d3 axis already given its ticks); no tick marks; the domain line is removed unless keepLine (then class axl). axisY(g, axis, x): left axis at x, always with the axl line. */
   const axisX = (g, ax, y, keepLine, pad) => { const a = g.append('g').attr('class', 'ax').attr('transform', 'translate(0,' + y + ')').call(ax.tickSize(0).tickPadding(pad == null ? 8 : pad)); const d = a.select('.domain'); if (keepLine) d.attr('class', 'axl'); else d.remove(); return a; };
   const axisY = (g, ax, x) => { const a = g.append('g').attr('class', 'ax').attr('transform', 'translate(' + x + ',0)').call(ax.tickSize(0).tickPadding(8)); a.select('.domain').attr('class', 'axl'); return a; };
-/* 18_lineup_model.js: Saved positional assignments and starting lineup. */
+/* 18_lineup_model.js: The committed squad plan (starting XI, tiers, cover, position groups) and its effects on site data. */
   const lineupKey = 'club-lineup:' + META.club;
   const playerId = r => r.id || r.name;
   const canMoveGroup = (r, group) => GROUPS.includes(group) && (group === 'GK') === (r.grp === 'GK');
   const savedLineup = store.get(lineupKey) || {};
+  /* Plan format 3: xi (player id per tactic slot), tiers (bench | deep | others | out for non-starters), cover (positions per player),
+     benchSlots, backups (target per group), groups (starters playing outside their export group), tacticSig. Older formats are read once and converted. */
+  function migratePlan(s) {
+    if (s.version === 3) return s;
+    const lanes = { backups: 'bench', others: 'others', injured: 'out' };
+    const tiers = Object.fromEntries(Object.entries(s.reserves || {}).filter(([, l]) => lanes[l]).map(([id, l]) => [id, lanes[l]]));
+    return { version: 3, xi: Array.isArray(s.tactic?.starterIds) ? s.tactic.starterIds : null,
+      legacyStarters: Array.isArray(s.starters) ? s.starters : null, legacyPositions: s.positions || {}, tiers, cover: s.exactCover || {},
+      benchSlots: s.benchSlots, backups: s.slots ? Object.fromEntries(Object.entries(s.slots).map(([g, p]) => [g, p[1]])) : null, groups: s.groups || {} };
+  }
+  const savedPlan = migratePlan(savedLineup);
+  const planHasData = Boolean(savedPlan.xi || savedPlan.legacyStarters || Object.keys(savedPlan.tiers || {}).length);
+  const clubById = id => CLUB.find(r => playerId(r) === id);
   const automaticXI = rows => {
     const byMinutes = rows.slice().sort((a, b) => b.min - a.min || a.name.localeCompare(b.name));
     return byMinutes.filter(r => r.grp === 'GK').slice(0, 1)
       .concat(byMinutes.filter(r => r.grp !== 'GK').slice(0, 10));
   };
   const validXI = rows => rows.length === 11 && rows.filter(r => r.grp === 'GK').length === 1;
-  const availableForXI = r => savedLineup.reserves?.[playerId(r)] !== 'injured';
-  const manualXI = CLUB.filter(r => availableForXI(r) && Array.isArray(savedLineup.starters) && savedLineup.starters.includes(playerId(r)));
-  const hasManualXI = validXI(manualXI);
+  const availableForXI = r => savedPlan.tiers?.[playerId(r)] !== 'out';
+  const plannedXI = (savedPlan.xi || savedPlan.legacyStarters || []).map(clubById).filter(r => r && availableForXI(r));
+  const manualXI = validXI(plannedXI) ? plannedXI : [];
+  const hasManualXI = manualXI.length === 11;
   const garFields = { gs: 'score', gc: 'create', gp: 'prevent', gg: 'gk' };
   const roundGar = x => Math.round(x * 1e6) / 1e6;
+  const xiComponents = xs => Object.fromEntries(Object.entries(garFields).map(([k, field]) => [k, d3.sum(xs, r => r[field])]));
 
-  function lineupTeamRows() {
-    const planned = hasManualXI ? manualXI : squadDraft(plannerDefaults()).startingPlayers();
-    const starters = validXI(planned) ? planned : automaticXI(CLUB.filter(availableForXI));
+  /* Raw per-90 sums of each club's eleven (ours: the committed plan, others: highest-minute keeper and ten outfielders). Callers centre them. */
+  function lineupTeamRows(ourXI) {
+    const starters = ourXI && validXI(ourXI) ? ourXI : hasManualXI ? manualXI : automaticXI(CLUB.filter(availableForXI));
     return META.teams.map(t => {
-      const xs = t.club ? starters : null;
-      const xi = xs ? Object.fromEntries(Object.keys(garFields).map(k => [k, d3.sum(xs, r => r[garFields[k]])])) : t.xi;
+      const xi = t.club ? xiComponents(starters) : t.xi;
       if (!xi) return null;
-      return { team: t.team, club: t.club, n: xs ? xs.length : xi.n,
-        gs: xi.gs, gc: xi.gc, gp: xi.gp, gg: xi.gg,
-        lineup: xs ? (hasManualXI ? 'Chosen lineup' : 'Planner lineup') : 'Estimated lineup' };
+      return { team: t.team, club: t.club, n: t.club ? starters.length : xi.n, gs: xi.gs, gc: xi.gc, gp: xi.gp, gg: xi.gg,
+        lineup: t.club ? (ourXI ? 'Draft lineup' : hasManualXI ? 'Chosen lineup' : 'Highest-minute lineup') : 'Estimated lineup' };
     }).filter(Boolean);
   }
 
   function applyPositionGroups() {
     const moves = CLUB.flatMap(r => {
-      const group = savedLineup.groups?.[playerId(r)];
+      const group = savedPlan.groups?.[playerId(r)];
       if (!canMoveGroup(r, group) || group === r.grp) return [];
       return [{ r, from: r.grp, to: group }];
     });
@@ -1609,7 +1622,133 @@
   PAGE.compare = function (v) { pairPage(v, 'gc', 'gs'); };
   PAGE.prevscore = function (v) { pairPage(v, 'gp', 'gs'); };
   PAGE.midfield = function (v) { pairPage(v, 'gc', 'gp'); };
-/* 53_squad_tactic.js: Positions and default tactics for the Squad Planner. */
+/* 53_tactic_roles.js: the roles FM27 allows at each position, per phase, in the game's dropdown order.
+   Source: football-knowledge/roles/base_list.json (user's in-game dropdowns, 2026-12-12). The full names are the game's.
+   Codes are short labels for the pitch; CHF, CHM, WFD, IW, W, MPM, WB, NCB, BGK, PFB, SCB, CCB, WCM, PCM, TW and CFD are the game's own
+   (roles/role_codes.md), the rest are this site's abbreviations. */
+  const R = (code, name) => [code, name];
+  const ROLE_SETS = {
+    GK: { ip: [R('GK', 'Goalkeeper'), R('BGK', 'Ball-Playing Goalkeeper'), R('NGK', 'No-Nonsense Goalkeeper')],
+      oop: [R('GK', 'Goalkeeper'), R('SK', 'Sweeper Keeper'), R('LGK', 'Line-Holding Goalkeeper')] },
+    'D(C)': { ip: [R('CB', 'Centre-Back'), R('ACB', 'Advanced Centre-Back'), R('BCB', 'Ball-Playing Centre-Back'), R('NCB', 'No-Nonsense Centre-Back'),
+      R('WCB', 'Wide Centre-Back'), R('OCB', 'Overlapping Centre-Back')],
+      oop: [R('CB', 'Centre-Back'), R('SCB', 'Stopping Centre-Back'), R('CCB', 'Covering Centre-Back'), R('WCB', 'Wide Centre-Back'),
+        R('SWCB', 'Stopping Wide Centre-Back'), R('CWCB', 'Covering Wide Centre-Back')] },
+    'D(L/R)': { ip: [R('FB', 'Full-Back'), R('WB', 'Wing-Back'), R('IWB', 'Inside Wing-Back'), R('IFB', 'Inside Full-Back'), R('PWB', 'Playmaking Wing-Back')],
+      oop: [R('FB', 'Full-Back'), R('PFB', 'Pressing Full-Back'), R('HFB', 'Holding Full-Back')] },
+    'WB(L/R)': { ip: [R('WB', 'Wing-Back'), R('AWB', 'Advanced Wing-Back'), R('IWB', 'Inside Wing-Back'), R('PWB', 'Playmaking Wing-Back')],
+      oop: [R('WB', 'Wing-Back'), R('PRWB', 'Pressing Wing-Back'), R('HWB', 'Holding Wing-Back')] },
+    DM: { ip: [R('DM', 'Defensive Midfielder'), R('DLP', 'Deep-Lying Playmaker'), R('BBM', 'Box-To-Box Midfielder'), R('HB', 'Half Back'), R('BBP', 'Box-To-Box Playmaker')],
+      oop: [R('DM', 'Defensive Midfielder'), R('DDM', 'Dropping Defensive Midfielder'), R('PDM', 'Pressing Defensive Midfielder'),
+        R('SDM', 'Screening Defensive Midfielder'), R('WDM', 'Wide Covering Defensive Midfielder')] },
+    'M(C)': { ip: [R('CM', 'Central Midfielder'), R('AM', 'Attacking Midfielder'), R('AP', 'Advanced Playmaker'), R('WMC', 'Wide Central Midfielder'),
+      R('CHM', 'Channel Midfielder'), R('MPM', 'Midfield Playmaker')],
+      oop: [R('CM', 'Central Midfielder'), R('PCM', 'Pressing Central Midfielder'), R('SCM', 'Screening Central Midfielder'), R('WCM', 'Wide Covering Central Midfielder')] },
+    'M(L/R)': { ip: [R('WMF', 'Wide Midfielder'), R('W', 'Winger'), R('PW', 'Playmaking Winger'), R('IW', 'Inside Winger')],
+      oop: [R('WMF', 'Wide Midfielder'), R('TWM', 'Tracking Wide Midfielder'), R('WOM', 'Wide Outlet Wide Midfielder')] },
+    'AM(C)': { ip: [R('AM', 'Attacking Midfielder'), R('AP', 'Advanced Playmaker'), R('FR', 'Free Role'), R('SS', 'Second Striker'), R('CHM', 'Channel Midfielder')],
+      oop: [R('AM', 'Attacking Midfielder'), R('TAM', 'Tracking Attacking Midfielder'), R('OAM', 'Central Outlet Attacking Midfielder'),
+        R('SOAM', 'Splitting Outlet Attacking Midfielder')] },
+    'AM(L/R)': { ip: [R('W', 'Winger'), R('IF', 'Inside Forward'), R('PW', 'Playmaking Winger'), R('WFD', 'Wide Forward'), R('IW', 'Inside Winger')],
+      oop: [R('W', 'Winger'), R('TW', 'Tracking Winger'), R('IOW', 'Inside Outlet Winger'), R('WOW', 'Wide Outlet Winger')] },
+    ST: { ip: [R('DLF', 'Deep-Lying Forward'), R('CF', 'Centre Forward'), R('TF', 'Target Forward'), R('P', 'Poacher'), R('CHF', 'Channel Forward'), R('F9', 'False Nine')],
+      oop: [R('CFD', 'Centre Forward'), R('TCF', 'Tracking Centre Forward'), R('COF', 'Central Outlet Centre Forward'), R('SOF', 'Splitting Outlet Centre Forward')] }
+  };
+  /* Which role set a pitch position uses. */
+  const roleSetOf = code => code === 'GK' ? 'GK' : /^D[LR]$/.test(code) ? 'D(L/R)' : /^DC/.test(code) ? 'D(C)' : /^WB/.test(code) ? 'WB(L/R)'
+    : /^DM/.test(code) ? 'DM' : /^M[LR]$/.test(code) ? 'M(L/R)' : /^MC/.test(code) ? 'M(C)' : /^AM[LR]$/.test(code) ? 'AM(L/R)'
+    : /^AMC/.test(code) ? 'AM(C)' : 'ST';
+  const rolesFor = (code, phase) => ROLE_SETS[roleSetOf(code)][phase];
+  const roleAllowed = (code, phase, role) => rolesFor(code, phase).some(([c]) => c === role);
+  const roleName = (code, phase, role) => (rolesFor(code, phase).find(([c]) => c === role) || [])[1];
+  /* Short notes on what each role does, by phase and the game's full name. Source: the Idea column of football-knowledge/roles/*.md. */
+  const ROLE_NOTES = {
+    ip: {
+      "Centre-Back": "Balanced default",
+      "Advanced Centre-Back": "Steps into a DM-type spot in build-up",
+      "Ball-Playing Centre-Back": "Line-breaking passes, carries forward",
+      "No-Nonsense Centre-Back": "Clears danger, no risky passes",
+      "Wide Centre-Back": "Width and recycling, outer CB of a back three",
+      "Overlapping Centre-Back": "Overlaps into wide areas",
+      "Full-Back": "Balanced; supports attack with overlaps",
+      "Wing-Back": "Covers the whole flank, overlaps",
+      "Inside Wing-Back": "Moves centrally to support passing",
+      "Inside Full-Back": "Tucks in next to the CBs in build-up",
+      "Playmaking Wing-Back": "Passing hub from wide; through balls and crosses",
+      "Advanced Wing-Back": "Stays high and wide from the start",
+      "Defensive Midfielder": "Shields the back line, passes simply",
+      "Deep-Lying Playmaker": "Starts attacks from deep with precise passing",
+      "Box-To-Box Midfielder": "Covers the whole pitch, arrives late in attack",
+      "Half Back": "Drops between the centre-backs in build-up",
+      "Box-To-Box Playmaker": "Creative box-to-box; drops deep then pushes on",
+      "Central Midfielder": "Balanced; supports defence and attack",
+      "Attacking Midfielder": "Works between the lines, finds space role)",
+      "Advanced Playmaker": "Creates in high central areas role)",
+      "Wide Central Midfielder": "Works wide in a midfield trio, helps build-up",
+      "Channel Midfielder": "Underlapping runs into the wide channels",
+      "Midfield Playmaker": "Creative link, dictates tempo",
+      "Wide Midfielder": "Plays deeper in a flat midfield, delivers crosses",
+      "Winger": "Stretches play, beats the full-back, crosses",
+      "Playmaking Winger": "Starts wide, drifts inside to create",
+      "Inside Winger": "Moves into central areas",
+      "Free Role": "Roams creatively, disrupts shape",
+      "Second Striker": "Runs in from deep to score",
+      "Inside Forward": "Cuts inside to attack central space and score",
+      "Wide Forward": "Wide attacker making runs into the box",
+      "Deep-Lying Forward": "Links midfield and attack, holds up and distributes",
+      "Centre Forward": "Classic No. 9, leads the line",
+      "Target Forward": "Physical presence and aerial threat",
+      "Poacher": "Stays central, lives on the last defender",
+      "Channel Forward": "High-energy runner into the wide channels",
+      "False Nine": "Drops deep, creates space and chances",
+      "Goalkeeper": "Balanced; distribution follows team strategy",
+      "Ball-Playing Goalkeeper": "Joins build-up like an outfield player",
+      "No-Nonsense Goalkeeper": "Safety first, avoids risky distribution",
+    },
+    oop: {
+      "Centre-Back": "Balanced, wins the ball",
+      "Stopping Centre-Back": "Steps out early to challenge",
+      "Covering Centre-Back": "Holds the line, covers behind",
+      "Wide Centre-Back": "Outer CB, balanced",
+      "Stopping Wide Centre-Back": "Outer CB, aggressive, steps out",
+      "Covering Wide Centre-Back": "Outer CB, cautious, covers",
+      "Full-Back": "Balanced",
+      "Pressing Full-Back": "Steps up to press wide players high",
+      "Holding Full-Back": "Stays deeper while the team presses",
+      "Wing-Back": "Balanced",
+      "Pressing Wing-Back": "Presses wide players high up the pitch",
+      "Holding Wing-Back": "Stays deeper while the team presses",
+      "Defensive Midfielder": "Balanced screen",
+      "Dropping Defensive Midfielder": "Drops into the back line under pressure",
+      "Pressing Defensive Midfielder": "Steps forward to press high",
+      "Screening Defensive Midfielder": "Holds the central zone, cuts passing lanes",
+      "Wide Covering Defensive Midfielder": "Shifts wide to cover the full-backs",
+      "Central Midfielder": "Balanced",
+      "Pressing Central Midfielder": "Steps up to press high",
+      "Screening Central Midfielder": "Blocks the central zone, cuts passing lanes",
+      "Wide Covering Central Midfielder": "Shifts wide to protect the flank",
+      "Wide Midfielder": "Balanced",
+      "Tracking Wide Midfielder": "Drops deep to defend, tracks the full-back",
+      "Wide Outlet Wide Midfielder": "Stays high as a counter-attack outlet, little defending",
+      "Attacking Midfielder": "Balanced",
+      "Tracking Attacking Midfielder": "Drops deep to help defend",
+      "Central Outlet Attacking Midfielder": "Stays high centrally as an outlet, little defending",
+      "Splitting Outlet Attacking Midfielder": "Stays high and goes wide on counters",
+      "Winger": "Balanced",
+      "Tracking Winger": "Drops deep for defensive cover",
+      "Inside Outlet Winger": "Stays high, moves inside on counters, little defending",
+      "Wide Outlet Winger": "Stays high and wide as an outlet, no defending",
+      "Centre Forward": "Balanced",
+      "Tracking Centre Forward": "Drops deep to help defend",
+      "Central Outlet Centre Forward": "Stays high centrally as an outlet, little defending",
+      "Splitting Outlet Centre Forward": "Stays high and drifts wide on counters",
+      "Goalkeeper": "Protects the goal, makes saves",
+      "Sweeper Keeper": "Comes off the line to intercept",
+      "Line-Holding Goalkeeper": "Stays in the box, on the line",
+    },
+  };
+  const roleNote = (code, phase, role) => ROLE_NOTES[phase][roleName(code, phase, role)] || '';
+/* 53_squad_tactic.js: Positions, the pitch drawing and the saved tactic shape (positions and roles in both phases; never players). */
   const POSITIONS = {
     GK: ['Goalkeeper', 'GK', 50, 92],
     DL: ['Left-back', 'FB/WB', 12, 77], DCL: ['Left centre-back', 'CB', 33, 77],
@@ -1626,7 +1765,6 @@
   };
   const positionGroup = code => POSITIONS[code]?.[1];
   const phaseNames = { ip: 'In Possession', oop: 'Out of Possession' };
-  const laneNames = { starters: 'Starters', backups: 'Bench', others: 'Out of squad', injured: 'Injured' };
   const playerDisplayName = name => {
     const parts = name.trim().split(/\s+/);
     let surname = parts.length - 1;
@@ -1634,50 +1772,64 @@
     while (surname > 1 && /^(?:da|de|del|den|der|di|dos|du|la|van|von)$/i.test(parts[surname - 1])) surname--;
     return surname ? parts.slice(surname).join(' ') + ', ' + parts.slice(0, surname).join(' ') : name;
   };
+  const surnameOf = name => playerDisplayName(name).split(',')[0];
+  const pitchPoint = code => {
+    const [, g, x, y] = POSITIONS[code];
+    return '--x:' + x + '%;--y:' + y + '%;--position-color:' + grpColor(g);
+  };
+  const pitchLines = '<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" class="sppitch-lines">' +
+    '<path d="M2 2H98V98H2Z M2 50H98 M24 2V16H76V2 M24 98V84H76V98 M39 2V7H61V2 M39 98V93H61V98"/>' +
+    '<ellipse cx="50" cy="50" rx="12" ry="9"/><circle cx="50" cy="50" r=".5"/></svg>';
 
-  const buildTactic = (name, lines, preferred = []) => ({
-    name, preferred,
-    slots: lines.map(([ip, ipRole, oop, oopRole]) => ({
-      ip: { position: ip, role: ipRole }, oop: { position: oop || ip, role: oopRole || ipRole }
-    }))
+  const tacticKey = 'club-tactic:' + META.club;
+  const buildTactic = (name, lines) => ({
+    name, slots: lines.map(([ip, ipRole, oop, oopRole]) => ({
+      ip: { position: ip, role: ipRole }, oop: { position: oop || ip, role: oopRole || ipRole } }))
   });
   function defaultTactic() {
     if (META.club === 'Greenock Morton') return buildTactic('4-2-4 Wing Press', [
       ['GK', 'GK'], ['DL', 'WB', 'DL', 'FB'], ['DCL', 'CB'], ['DCR', 'CB'], ['DR', 'WB', 'DR', 'FB'],
       ['DMCL', 'DLP', 'DMCL', 'SDM'], ['DMCR', 'DM'],
-      ['AML', 'WFD', 'ML', 'WMF'], ['AMC', 'SS', 'AMC', 'OAM'], ['AMR', 'IW', 'MR', 'WMF'], ['ST', 'DLF', 'ST', 'TCF']
-    ], ['Elyh Harrison', 'Calvin Okike', 'Phil Croker', 'Christopher Cupps', 'Cammy Ballantyne',
-      'MacKenzie Carse', 'Iain Wilson', 'Michael Garrity', 'Callum Sandilands', 'Grant Savoury', 'Zach Robinson']);
+      ['AML', 'WFD', 'ML', 'WMF'], ['AMC', 'SS', 'AMC', 'OAM'], ['AMR', 'IW', 'MR', 'WMF'], ['ST', 'DLF', 'ST', 'TCF']]);
     return buildTactic('4-1-4-1', [
       ['GK', 'GK'], ['DL', 'FB'], ['DCL', 'CB'], ['DCR', 'CB'], ['DR', 'FB'],
-      ['DM', 'DM'], ['MCL', 'CM'], ['MCR', 'CM'], ['ML', 'WMF'], ['MR', 'WMF'], ['ST', 'CF']
-    ]);
+      ['DM', 'DM'], ['MCL', 'CM'], ['MCR', 'CM'], ['ML', 'WMF'], ['MR', 'WMF'], ['ST', 'CF', 'ST', 'CFD']]);
   }
 
-  function exportPosition(r) {
-    const pos = r.pos.match(/^(D|WB|DM|M|AM|ST)\s*(?:\(([LRC]+)\))?/);
-    const side = pos?.[2]?.[0];
-    const map = { D: { L: 'DL', R: 'DR', C: 'DC' }, WB: { L: 'WBL', R: 'WBR' },
-      DM: { L: 'DMCL', R: 'DMCR', C: 'DM' }, M: { L: 'ML', R: 'MR', C: 'MC' },
-      AM: { L: 'AML', R: 'AMR', C: 'AMC' }, ST: { L: 'STL', R: 'STR', C: 'ST' } };
-    const candidate = map[pos?.[1]]?.[side || 'C'];
-    const fallback = { GK: 'GK', CB: 'DC', 'FB/WB': 'DL', 'CM/DM': 'MC', 'Wide/AM': 'AMC', ST: 'ST' };
-    return positionGroup(candidate) === r.grp ? candidate : fallback[r.grp];
+  /* Problems that stop a tactic being committed; an empty list means it is valid. */
+  function tacticProblems(t) {
+    const out = [];
+    if (!t.name.trim()) out.push('Enter a tactic name.');
+    if (t.slots.length !== 11) out.push('A tactic needs eleven positions.');
+    for (const [phase, label] of Object.entries(phaseNames)) {
+      const codes = t.slots.map(s => s[phase].position);
+      if (codes.filter(c => c === 'GK').length !== 1 || codes[0] !== 'GK') out.push(label + ': exactly one goalkeeper, in the first slot.');
+      if (new Set(codes).size !== codes.length) out.push(label + ': two slots share a position.');
+      if (codes.some(c => !POSITIONS[c])) out.push(label + ': unknown position.');
+      if (t.slots.some(s => !String(s[phase].role || '').trim())) out.push(label + ': every slot needs a role.');
+      t.slots.forEach(s => { if (POSITIONS[s[phase].position] && s[phase].role && !roleAllowed(s[phase].position, phase, s[phase].role)) out.push(label + ': ' + s[phase].role + ' is not a role at ' + s[phase].position + '.'); });
+    }
+    return out;
   }
-
-  function loadTactic(saved, preferred) {
-    const defaults = defaultTactic();
-    const matches = p => p && POSITIONS[p.position] && typeof p.role === 'string';
-    const custom = Array.isArray(saved?.slots) && saved.slots.length === defaults.slots.length &&
-      Object.keys(phaseNames).every(phase => saved.slots.every((s, i) =>
-        matches(s?.[phase]) && (i === 0) === (s[phase].position === 'GK')) &&
-        new Set(saved.slots.map(s => s[phase].position)).size === defaults.slots.length);
-    return {
-      name: custom && typeof saved.name === 'string' ? saved.name : defaults.name,
-      slots: structuredClone(custom ? saved.slots : defaults.slots),
-      preferred: preferred ? defaults.preferred : []
+  function loadTactic(saved) {
+    const clean = saved && Array.isArray(saved.slots) && {
+      name: typeof saved.name === 'string' ? saved.name : '',
+      slots: saved.slots.map(s => Object.fromEntries(Object.keys(phaseNames).map(p =>
+        [p, { position: s?.[p]?.position, role: typeof s?.[p]?.role === 'string' ? s[p].role : '' }])))
     };
+    /* Roles saved before the game's role lists were used fall back to the position's first role. */
+    if (clean) clean.slots.forEach(s => Object.keys(phaseNames).forEach(p => {
+      if (POSITIONS[s[p].position] && !roleAllowed(s[p].position, p, s[p].role)) s[p].role = rolesFor(s[p].position, p)[0][0];
+    }));
+    return clean && !tacticProblems(clean).length ? clean : defaultTactic();
   }
+  /* The committed tactic: its own key, else the one the older planner stored inside the lineup. */
+  const committedTactic = loadTactic(store.get(tacticKey) || savedLineup.tactic);
+  const tacticSig = t => t.slots.map(s => s.ip.position + '/' + s.oop.position).join(',');
+  const slotGroup = (t, n) => positionGroup(t.slots[n].ip.position);
+  const slotMoves = slot => slot.ip.position !== slot.oop.position;
+  const slotLabel = slot => slot.ip.position + (slotMoves(slot) ? '\u2192' + slot.oop.position : '');
+  const slotRoles = slot => slot.ip.role === slot.oop.role ? slot.ip.role : slot.ip.role + ' / ' + slot.oop.role;
 /* 54_page_repl_teams.js: Pages: Replacement Strips, Profile Bars, Team Bars. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   PAGE.replacement = function (v) {
       const st = { grp: 'All', view: 'raw', axis: 'shared' };
@@ -1712,7 +1864,7 @@
       const explain = () => {
         const count = teamBarRows(st.mode).length;
         scope.textContent = st.mode === 'xi' ?
-          (hasManualXI ? 'Your saved XI.' : 'Your XI uses the planner defaults.') +
+          (hasManualXI ? 'Your XI from Squad Planner.' : 'Your highest-minute XI (none committed in Squad Planner).') +
           ' Other XIs estimated by minutes.' + (count < META.teams.length ? ' Incomplete XIs omitted.' : '') :
           'Actual minutes, scaled to 990 per team match. Tiers follow the sort.';
       };
@@ -1735,163 +1887,308 @@
       mount(ch, el => teams(el, st));
       mount(cv, curve);
   };
-/* 55_lineup_editor.js: Squad Planner draft and drag-and-drop controls. */
-  function squadDraft(defaultSlots) {
-    const bucketKey = LSK('needs-slots');
-    const groupTargets = structuredClone(savedLineup.slots || store.get(bucketKey) || defaultSlots);
-    const useKnownXI = !Array.isArray(savedLineup.starters) && !savedLineup.reserves;
-    const tactic = loadTactic(savedLineup.tactic, useKnownXI);
-    const knownXI = tactic.preferred.length === 11 && tactic.preferred.every(name => CLUB.some(r => r.name === name));
-    const benchDefault = Object.values(groupTargets).reduce((n, pair) => n + pair[1], 0);
-    const benchLimit = Number.isInteger(savedLineup.benchSlots) ? savedLineup.benchSlots : benchDefault;
-    const baseline = CLUB.map(r => {
-      const id = playerId(r), primary = savedLineup.positions?.[id];
-      const position = positionGroup(primary) === r.grp ? primary : exportPosition(r);
-      let covers = savedLineup.exactCover?.[id];
-      if (!Array.isArray(covers)) {
-        const legacy = savedLineup.cover?.[id];
-        covers = legacy && legacy !== r.grp ? Object.keys(POSITIONS).filter(p => positionGroup(p) === legacy) : [];
+/* 55_squad_board.js: where every player is on the Squad Planner, the only record of it: a starter per tactic slot, up to two covers
+   per slot, the bench, and the statuses set by hand. A player in none of the first three is in the pool. A cover who is also
+   on the bench is that position's designated backup; only starters and designated backups count in the figures. */
+  const COVER_SLOTS = 2;
+  /* Statuses set by hand, [badge, name, set]: a player has at most one of each set (availability now, plans for next season).
+     Injured is also read from the export; taking it off by hand lasts until the export shows a different injury. */
+  const DESIGNATIONS = { injured: ['INJ', 'Injured', 'now'], suspended: ['SUS', 'Suspended', 'now'], leaving: ['LVG', 'Leaving', 'next'], resigning: ['RSG', 'Re-signing', 'next'] };
+  /* Statuses read from the export: shown in the legend and on the card, never dragged. */
+  const DATA_STATUSES = { expiring: ['EXP', 'Expiring'], onloan: ['LOAN', 'Loan'], tlisted: ['TL', 'Transfer Listed'], llisted: ['LL', 'Loan Listed'] };
+  const injuryNote = r => r.inj ? ': ' + r.inj + (r.injd ? ' (' + r.injd.replace(/^\w+day /, 'since ') + ')' : '') : '';
+  const desigBadge = (kind, of) => '<span class="spdes ' + kind + '" data-desig="' + kind + '"' + (of == null ? '' : ' data-of="' + of + '"') + ' title="' +
+    DESIGNATIONS[kind][1] + (kind === 'injured' && of != null ? esc(injuryNote(CLUB[of])) : '') + '">' + DESIGNATIONS[kind][0] + '</span>';
+  function squadBoard(startEmpty) {
+    const plan = squadPlan(), tactic = plan.tactic, size = tactic.slots.length, key = LSK('squad-board');
+    const idx = id => CLUB.findIndex(r => playerId(r) === id), id = i => playerId(CLUB[i]);
+    const all = CLUB.map((_, i) => i);
+    let xi, cover, bench, flags;
+    const clear = () => { xi = Array(size).fill(null); cover = Array.from({ length: size }, () => []); bench = bench.map(() => null); };
+    const known = v => { const i = v == null ? -1 : idx(v); return i < 0 ? null : i; };
+    const read = saved => {
+      flags = {};
+      xi = xi.map((_, k) => known(saved.xi?.[k]));
+      cover = cover.map((_, k) => (saved.cover?.[k] || []).map(known).filter(i => i != null && i !== xi[k]).slice(0, COVER_SLOTS));
+      bench = bench.map((_, n) => { const i = known(saved.bench?.[n]); return xi.includes(i) ? null : i; });
+      Object.entries(saved.flags || {}).forEach(([p, kind]) => { const list = [].concat(kind).filter(k => DESIGNATIONS[k] || String(k).startsWith('fit:')); if (known(p) != null && list.length) flags[known(p)] = list; });
+    };
+    const state = () => ({ xi: xi.map(i => i == null ? null : id(i)), cover: cover.map(c => c.map(id)), bench: bench.map(i => i == null ? null : id(i)),
+      flags: Object.fromEntries(Object.entries(flags).map(([i, kind]) => [id(+i), kind])) });
+    (function load() {
+      const saved = store.get(key), places = parseInt(store.getStr(LSK('squad-bench-slots')), 10);
+      bench = Array(Number.isInteger(places) ? places : plan.benchSlots()).fill(null);
+      flags = {};
+      clear();
+      if (saved) read(saved);
+      else if (!startEmpty) xi = xi.map((_, k) => plan.playerAt(k));
+    })();
+    /* Undo and redo last for the browser tab's session: each change keeps the state before it. */
+    const HISTORY = LSK('squad-history');
+    let past = [], future = [], last = JSON.stringify(state());
+    try { ({ past, future } = JSON.parse(sessionStorage.getItem(HISTORY)) || { past, future }); } catch (err) { /* start a new history */ }
+    const keep = () => { try { sessionStorage.setItem(HISTORY, JSON.stringify({ past, future })); } catch (err) { /* memory only */ } };
+    const save = () => {
+      const now = state(), text = JSON.stringify(now);
+      store.set(key, now);
+      if (text === last) return;
+      past = past.concat(last).slice(-100);
+      future = [];
+      last = text;
+      keep();
+    };
+    const step = (from, to) => {
+      if (!from.length) return;
+      const saved = JSON.parse(from.pop());
+      to.push(last);
+      bench = Array(saved.bench.length).fill(null);
+      read(saved);
+      last = JSON.stringify(state());
+      store.set(key, state());
+      store.setStr(LSK('squad-bench-slots'), String(bench.length));
+      keep();
+    };
+
+    const fitMark = i => 'fit:' + (CLUB[i].injd || CLUB[i].inj); // the export's injury, taken off by hand
+    const inSet = (k, set) => Boolean(DESIGNATIONS[k]) && DESIGNATIONS[k][2] === set;
+    const flagsOf = i => {
+      const kept = flags[i] || [], set = kept.filter(k => DESIGNATIONS[k]);
+      if (CLUB[i].inj && !kept.includes(fitMark(i)) && !set.some(k => inSet(k, 'now'))) set.unshift('injured');
+      return set;
+    };
+    const unavailable = i => flagsOf(i).some(kind => DESIGNATIONS[kind][2] === 'now');
+    const inPool = i => !xi.includes(i) && !bench.includes(i) && !cover.some(c => c.includes(i));
+    const designated = (i, k) => cover[k].includes(i) && bench.includes(i);
+    const without = (k, i) => { cover[k] = cover[k].filter(j => j !== i); };
+    const offBench = i => { const n = bench.indexOf(i); if (n >= 0) bench[n] = null; };
+
+    /* Take player i from where it is dragged from. */
+    function lift(i, from) {
+      if (from.zone === 'start') xi[from.pos] = null;
+      else if (from.zone === 'cover') without(from.pos, i);
+      else if (from.zone === 'bench') offBench(i);
+    }
+    /* Drop player i from "from" ({zone, pos}) onto "to" ({zone, pos, n}). copy (shift held) keeps the original place. Returns '' or why not. */
+    function move(i, from, to, copy) {
+      const name = surnameOf(CLUB[i].name);
+      if (to.zone === 'pool') { lift(i, from); save(); return ''; }
+      if (to.zone === 'bench') {
+        if (xi.includes(i) && from.zone !== 'start') return name + ' is a starter.';
+        let n = to.n != null ? to.n : bench.indexOf(null);
+        if (!bench.length || n < 0) return 'The bench is full.';
+        const was = bench.indexOf(i);
+        if (from.zone === 'start') xi[from.pos] = null;
+        if (was >= 0) bench[was] = bench[n];
+        bench[n] = i;
+        save();
+        return '';
       }
-      return { position, lane: 'others', covers: [...new Set(covers)].filter(p => p !== position && canMoveGroup(r, positionGroup(p))).sort() };
-    });
-    for (const g of GROUPS) {
-      const [startTarget, benchTarget] = groupTargets[g] ||= defaultSlots[g].slice();
-      let xi = 0, bench = 0;
-      const group = CLUB.map((r, i) => ({ r, i })).filter(({ r }) => r.grp === g).sort((a, b) => b.r.min - a.r.min);
-      for (const { r, i } of group) {
-        const saved = savedLineup.reserves?.[playerId(r)];
-        const starts = knownXI ? tactic.preferred.includes(r.name) :
-          Array.isArray(savedLineup.starters) ? manualXI.includes(r) : xi++ < startTarget;
-        if (saved === 'injured') baseline[i].lane = 'injured';
-        else if (starts) baseline[i].lane = 'starters';
-        else if (saved === 'backups' || (saved !== 'others' && bench < benchTarget)) {
-          baseline[i].lane = 'backups';
-          bench++;
+      const k = to.pos;
+      if (!plan.fits(i, k)) return name + ' cannot play ' + slotLabel(tactic.slots[k]) + '.';
+      if (xi[k] == null || to.zone === 'start') {
+        if (xi[k] === i) return '';
+        const old = xi[k], at = xi.indexOf(i);
+        if (!copy) lift(i, from);
+        if (at >= 0) xi[at] = null;
+        without(k, i);
+        offBench(i);
+        xi[k] = i;
+        let said = '';
+        if (old != null && !cover[k].includes(old)) {
+          if (cover[k].length < COVER_SLOTS) cover[k].push(old);
+          else said = 'Cover is full: ' + surnameOf(CLUB[old].name) + ' left the position.';
         }
+        save();
+        return said;
       }
+      if (xi[k] === i) return '';
+      if (!cover[k].includes(i)) {
+        if (cover[k].length >= COVER_SLOTS) return 'All ' + COVER_SLOTS + ' cover slots are full.';
+        cover[k].push(i);
+      }
+      if (!copy && (from.zone === 'start' || (from.zone === 'cover' && from.pos !== k))) lift(i, from);
+      save();
+      return '';
     }
 
-    const firstXI = tactic.slots.map(() => null);
-    const remaining = CLUB.map((_, i) => i).filter(i => baseline[i].lane === 'starters');
-    const fill = (slot, candidate) => {
-      const n = remaining.findIndex(candidate);
-      if (n >= 0) firstXI[slot] = remaining.splice(n, 1)[0];
+    const figures = rep => {
+      const mean = list => list.length ? d3.mean(list, i => pctAt(CLUB[i], rep.g)) : null;
+      return { ...rep, deep: [], inXI: [], startPct: mean(rep.starters.filter(i => !unavailable(i))), backPct: mean(rep.bench) };
     };
-    tactic.slots.forEach((slot, i) => {
-      const id = savedLineup.tactic?.starterIds?.[i];
-      if (id) fill(i, j => playerId(CLUB[j]) === id && canMoveGroup(CLUB[j], positionGroup(slot.ip.position)));
-      else if (knownXI) fill(i, j => CLUB[j].name === tactic.preferred[i]);
-    });
-    tactic.slots.forEach((slot, i) => {
-      if (firstXI[i] == null) fill(i, j => baseline[j].position === slot.ip.position);
-    });
-    tactic.slots.forEach((slot, i) => {
-      if (firstXI[i] == null) fill(i, j => positionGroup(baseline[j].position) === positionGroup(slot.ip.position));
-    });
-    tactic.slots.forEach((slot, i) => {
-      if (firstXI[i] == null) fill(i, j => canMoveGroup(CLUB[j], positionGroup(slot.ip.position)));
-    });
-    firstXI.forEach((i, slot) => {
-      if (i != null) baseline[i].position = tactic.slots[slot].ip.position;
-    });
-    remaining.forEach(i => { baseline[i].lane = 'others'; });
-
-    let assignments = structuredClone(baseline), xi = firstXI.slice(), benchSlots = benchLimit;
-    const lineupChanged = () => xi.some((i, n) => i !== firstXI[n]) ||
-      assignments.some((a, i) => a.lane !== baseline[i].lane || a.position !== baseline[i].position);
-    const changed = () => lineupChanged() || benchSlots !== benchLimit ||
-      assignments.some((a, i) => a.covers.join(',') !== baseline[i].covers.join(','));
-    const benchCount = () => assignments.filter(a => a.lane === 'backups').length;
-    const tacticSnapshot = () => ({
-      name: tactic.name, slots: tactic.slots, starterIds: xi.map(i => i == null ? null : playerId(CLUB[i]))
-    });
-    const setPrimary = (i, position) => {
-      const a = assignments[i];
-      if (a.covers.includes(position)) a.covers = [...new Set(a.covers.filter(p => p !== position).concat(a.position))];
-      a.position = position;
-    };
-    const assignStarter = (i, slot) => {
-      const position = tactic.slots[slot]?.ip.position;
-      if (!position || !canMoveGroup(CLUB[i], positionGroup(position)) || xi[slot] === i) return false;
-      const oldSlot = xi.indexOf(i), replaced = xi[slot], fromLane = assignments[i].lane;
-      if (oldSlot >= 0) {
-        xi[oldSlot] = replaced;
-        if (replaced != null) setPrimary(replaced, tactic.slots[oldSlot].ip.position);
-      } else if (replaced != null) {
-        assignments[replaced].lane = fromLane === 'injured' ? 'others' : fromLane;
-      }
-      xi[slot] = i;
-      assignments[i].lane = 'starters';
-      setPrimary(i, position);
-      return true;
-    };
-    const canCover = (i, pos) => pos !== assignments[i].position && canMoveGroup(CLUB[i], positionGroup(pos));
+    function report(g, slots, target, slot) {
+      const starters = slots.map(k => xi[k]).filter(i => i != null);
+      const covers = [...new Set(slots.flatMap(k => cover[k]))];
+      const named = [...new Set(slots.flatMap(k => cover[k].filter(i => designated(i, k))))];
+      return figures({ g, slots, slot, n: slot ? slots[0] : undefined, target, starters, bench: named.filter(i => !unavailable(i)),
+        backups: covers.filter(i => !unavailable(i)), out: [...new Set(starters.concat(covers))].filter(unavailable) });
+    }
     return {
-      at: i => assignments[i],
-      tactic,
-      playerAt: slot => xi[slot],
-      startingPlayers: () => xi.filter(i => i != null).map(i => CLUB[i]),
-      changed,
-      benchCount,
-      benchSlots: () => benchSlots,
-      adjustBenchSlots(delta) { benchSlots = Math.max(0, Math.min(Math.max(CLUB.length, benchLimit), benchSlots + delta)); },
-      canCover,
-      toggleCover(i, pos) {
-        if (!canCover(i, pos)) return null;
-        const a = assignments[i], adding = !a.covers.includes(pos);
-        a.covers = adding ? [...a.covers, pos].sort() : a.covers.filter(p => p !== pos);
-        return adding;
+      tactic, move, unavailable, designated,
+      playerAt: k => xi[k], covers: k => cover[k], benchAt: n => bench[n], benchSlots: () => bench.length,
+      tier: i => xi.includes(i) ? 'xi' : bench.includes(i) ? 'bench' : 'others', slotOf: i => xi.indexOf(i),
+      groupOf: i => xi.includes(i) ? slotGroup(tactic, xi.indexOf(i)) : homeGroup(CLUB[i]), cover: () => [],
+      flags: flagsOf,
+      /* changes is [[player, kind, on], ...], taken as one step; a status replaces the other one of its set */
+      setFlags(changes) {
+        changes.forEach(([i, kind, on]) => {
+          const fromExport = kind === 'injured' && Boolean(CLUB[i].inj);
+          let list = (flags[i] || []).filter(k => on ? !inSet(k, DESIGNATIONS[kind][2]) : k !== kind);
+          if (on && fromExport) list = list.filter(k => k !== fitMark(i));
+          else if (on) list.push(kind);
+          else if (fromExport) list.push(fitMark(i));
+          if (list.length) flags[i] = list; else delete flags[i];
+        });
+        save();
       },
-      removeCover(i, positions) { assignments[i].covers = assignments[i].covers.filter(p => !positions.includes(p)); },
-      move(i, dest) {
-        if (dest.slot != null) return assignStarter(i, dest.slot);
-        const lane = dest.lane, a = assignments[i], oldSlot = xi.indexOf(i);
-        if (!['backups', 'others', 'injured'].includes(lane)) return false;
-        if (dest.position && !canMoveGroup(CLUB[i], positionGroup(dest.position))) return false;
-        if (a.lane === lane && (!dest.position || a.position === dest.position)) return false;
-        if (oldSlot >= 0) xi[oldSlot] = null;
-        a.lane = lane;
-        if (dest.position) setPrimary(i, dest.position);
-        return true;
+      undo: () => step(past, future), redo: () => step(future, past), canUndo: () => past.length > 0, canRedo: () => future.length > 0,
+      pool: () => all.filter(inPool),
+      groupReport: g => report(g, tactic.slots.map((_, k) => k).filter(k => slotGroup(tactic, k) === g), plan.target(g)),
+      slotReport: k => report(slotGroup(tactic, k), [k], 0, tactic.slots[k]),
+      setBenchSlots(n) {
+        n = Math.max(0, Math.min(CLUB.length, n));
+        while (bench.length > n) { const gap = bench.lastIndexOf(null); bench.splice(gap >= 0 ? gap : bench.length - 1, 1); }
+        while (bench.length < n) bench.push(null);
+        store.setStr(LSK('squad-bench-slots'), String(n));
+        save();
       },
-      exportSetup() {
-        const roles = { starters: 'starter', backups: 'bench', others: 'out-of-squad', injured: 'injured' };
-        return {
-          format: 'fm27-squad-planner', version: 2, club: META.club, sourceExport: META.export,
-          draft: changed(), benchSlots, tactic: tacticSnapshot(),
-          players: CLUB.map((r, i) => ({
-            id: playerId(r), name: r.name, primaryPosition: assignments[i].position,
-            primaryGroup: positionGroup(assignments[i].position), assignment: roles[assignments[i].lane],
-            secondaryCover: assignments[i].covers
-          }))
-        };
-      },
-      cancel() { assignments = structuredClone(baseline); xi = firstXI.slice(); benchSlots = benchLimit; },
+      reset() { clear(); save(); },
+      /* Make this the club's plan (format 3, read by 18_lineup_model.js): the starters then drive the team figures across the site. */
       commit() {
-        const starters = xi.filter(i => i != null).map(i => CLUB[i]);
-        if (lineupChanged() && !validXI(starters)) return 'Pick ten outfield starters and one goalkeeper before committing.';
-        if (benchCount() > benchSlots) return 'Move a player off the bench or increase the bench slots.';
-        const next = { ...savedLineup, tactic: tacticSnapshot(), starters: validXI(starters) ? starters.map(playerId) : savedLineup.starters || null,
-          groups: {}, reserves: {}, positions: {}, exactCover: {}, slots: groupTargets, benchSlots };
-        for (const [i, r] of CLUB.entries()) {
-          const id = playerId(r), { position, lane, covers } = assignments[i], group = positionGroup(position);
-          if (group !== (r.exportGroup || r.grp)) next.groups[id] = group;
-          next.positions[id] = position;
-          if (lane !== 'starters') next.reserves[id] = lane;
-          if (covers.length) next.exactCover[id] = covers;
-        }
-        delete next.cover;
+        if (xi.some(i => i == null)) return 'Fill all eleven starting slots before committing.';
+        const tiers = {}, covers = {};
+        all.forEach(i => {
+          if (xi.includes(i)) return;
+          tiers[id(i)] = unavailable(i) ? 'out' : bench.includes(i) ? 'bench' : cover.some(c => c.includes(i)) ? 'deep' : 'others';
+        });
+        cover.forEach((c, k) => c.forEach(i => { (covers[id(i)] = covers[id(i)] || []).push(tactic.slots[k].ip.position); }));
+        const next = { version: 3, xi: xi.map(id), tiers, cover: covers, benchSlots: bench.length,
+          backups: Object.fromEntries(GROUPS.map(g => [g, plan.target(g)])),
+          groups: Object.fromEntries(xi.flatMap((i, k) => slotGroup(tactic, k) !== homeGroup(CLUB[i]) ? [[id(i), slotGroup(tactic, k)]] : [])),
+          tacticSig: tacticSig(tactic) };
+        if (!store.get(tacticKey)) store.set(tacticKey, { name: tactic.name, slots: tactic.slots });
         store.set(lineupKey, next);
-        if (JSON.stringify(store.get(lineupKey)) !== JSON.stringify(next)) return 'Your browser could not save the lineup.';
-        location.reload();
-      }
+        return JSON.stringify(store.get(lineupKey)) === JSON.stringify(next) ? '' : 'Your browser could not save the plan.';
+      },
+      exportSetup: () => ({
+        format: 'fm27-squad-planner', version: 5, club: META.club, sourceExport: META.export, draft: true,
+        tactic: { name: tactic.name, slots: tactic.slots }, benchSlots: bench.length,
+        players: all.map(i => ({ id: id(i), name: CLUB[i].name, tier: xi.includes(i) ? 'xi' : bench.includes(i) ? 'bench' : 'others',
+          slot: xi.includes(i) ? tactic.slots[xi.indexOf(i)].ip.position : null, designations: flagsOf(i),
+          cover: cover.flatMap((c, k) => c.includes(i) ? [tactic.slots[k].ip.position] : []), designatedFor: cover.flatMap((_, k) => designated(i, k) ? [tactic.slots[k].ip.position] : []) }))
+      })
     };
+  }
+/* 55_squad_plan.js: Squad Planner draft: starter per tactic slot; everyone else is in the pool,
+   bench size and backup targets per group. Commit stores plan format 3 (18_lineup_model.js). */
+  const TIER_NAMES = { xi: 'Starting XI', bench: 'Bench', deep: 'Deep cover', others: 'Others', out: 'Unavailable' };
+  const homeGroup = r => r.exportGroup || r.grp;
+  const planSlots = () => META.slots || { GK: [1, 1], CB: [2, 1], 'FB/WB': [2, 2], 'CM/DM': [2, 2], 'Wide/AM': [3, 2], ST: [1, 1] };
+  /* First-run XI for the Morton save (its tactic at the time the planner was built), used only when nothing is saved. */
+  const SEED_XI = META.club === 'Greenock Morton' ? ['Elyh Harrison', 'Calvin Okike', 'Phil Croker', 'Christopher Cupps', 'Cammy Ballantyne',
+    'MacKenzie Carse', 'Iain Wilson', 'Michael Garrity', 'Callum Sandilands', 'Grant Savoury', 'Zach Robinson'] : [];
+  const byMinutes = (a, b) => CLUB[b].min - CLUB[a].min || CLUB[a].name.localeCompare(CLUB[b].name);
+
+  function squadPlan(tactic = committedTactic) {
+    const n11 = tactic.slots.length, idx = id => CLUB.findIndex(r => playerId(r) === id);
+    const fits = (i, n) => i >= 0 && canMoveGroup(CLUB[i], slotGroup(tactic, n));
+    const tierOf = i => savedPlan.tiers?.[playerId(CLUB[i])];
+    const xi0 = Array(n11).fill(null);
+    const place = (n, i) => {
+      if (xi0[n] == null && fits(i, n) && !xi0.includes(i) && tierOf(i) !== 'out') xi0[n] = i;
+    };
+    if (savedPlan.xi) savedPlan.xi.slice(0, n11).forEach((id, n) => id && place(n, idx(id)));
+    else if (savedPlan.legacyStarters) {
+      const pool = savedPlan.legacyStarters.map(idx).filter(i => i >= 0);
+      const tries = [(i, n) => savedPlan.legacyPositions?.[playerId(CLUB[i])] === tactic.slots[n].ip.position,
+        (i, n) => homeGroup(CLUB[i]) === slotGroup(tactic, n), () => true];
+      tries.forEach(test => tactic.slots.forEach((_, n) => { const i = pool.find(j => !xi0.includes(j) && fits(j, n) && test(j, n)); if (i != null) place(n, i); }));
+    } else if (!planHasData && SEED_XI.length === n11) SEED_XI.forEach((name, n) => place(n, CLUB.findIndex(r => r.name === name)));
+    if (!planHasData) tactic.slots.forEach((_, n) => {
+      const order = CLUB.map((_, i) => i).sort(byMinutes);
+      place(n, order.find(i => !xi0.includes(i) && homeGroup(CLUB[i]) === slotGroup(tactic, n)) ?? -1);
+    });
+
+    const targets0 = Object.fromEntries(GROUPS.map(g => [g, Number.isInteger(savedPlan.backups?.[g]) ? savedPlan.backups[g] : (planSlots()[g] || [0, 0])[1]]));
+    const bench0 = Number.isInteger(savedPlan.benchSlots) ? savedPlan.benchSlots : d3.sum(GROUPS, g => targets0[g]);
+
+    let s;
+    const reset = () => { s = { xi: xi0.slice(), benchSlots: bench0, targets: { ...targets0 } }; };
+    reset();
+    const base = JSON.stringify(s);
+    const slotOf = i => s.xi.indexOf(i);
+    const groupOf = i => slotOf(i) >= 0 ? slotGroup(tactic, slotOf(i)) : homeGroup(CLUB[i]);
+    const starters = () => s.xi.filter(i => i != null).map(i => CLUB[i]);
+    /* Where a player is follows from the placements alone, so nobody can count somewhere they are not shown. The page has no bench or
+       cover placements yet; when it does, they are added here as their own slot lists. */
+    const tierOfPlayer = i => slotOf(i) >= 0 ? 'xi' : 'others';
+    const benchCount = () => 0;
+
+    function start(i, n) {
+      if (!fits(i, n) || s.xi[n] === i) return false;
+      const from = slotOf(i);
+      if (from >= 0) s.xi[from] = s.xi[n];
+      s.xi[n] = i;
+      return true;
+    }
+    const coversGroup = () => false;
+    function snapshot() {
+      const id = i => playerId(CLUB[i]);
+      return {
+        version: 3, xi: s.xi.map(i => i == null ? null : id(i)),
+        tiers: {}, cover: {},
+        benchSlots: s.benchSlots, backups: { ...s.targets },
+        groups: Object.fromEntries(s.xi.flatMap((i, n) => i != null && slotGroup(tactic, n) !== homeGroup(CLUB[i]) ? [[id(i), slotGroup(tactic, n)]] : [])),
+        tacticSig: tacticSig(tactic)
+      };
+    }
+    return {
+      tactic, start, coversGroup, slotOf, groupOf, starters, benchCount, fits,
+      playerAt: n => s.xi[n], tier: tierOfPlayer, cover: () => [],
+      clear() { s.xi.fill(null); }, benchSlots: () => s.benchSlots, target: g => s.targets[g],
+      startersNeeded: g => tactic.slots.filter((_, n) => slotGroup(tactic, n) === g).length,
+      setTarget(g, d) { s.targets[g] = Math.max(0, Math.min(6, s.targets[g] + d)); },
+      adjustBench(d) { s.benchSlots = Math.max(0, Math.min(CLUB.length, s.benchSlots + d)); },
+      changed: () => JSON.stringify(s) !== base,
+      cancel: reset,
+      /* Committed plan whose slots no longer match the tactic: the slot numbers whose positions changed. */
+      changedSlots: () => {
+        if (!savedPlan.tacticSig || savedPlan.tacticSig === tacticSig(tactic)) return [];
+        const old = savedPlan.tacticSig.split(',');
+        return tactic.slots.flatMap((slot, n) => old[n] === slot.ip.position + '/' + slot.oop.position ? [] : [n]);
+      },
+      commit() {
+        if (s.xi.some(i => i == null)) return 'Fill all eleven starting slots before committing.';
+        if (benchCount() > s.benchSlots) return 'The bench holds ' + benchCount() + ' players but has ' + s.benchSlots + ' places.';
+        const next = snapshot();
+        if (!store.get(tacticKey)) store.set(tacticKey, { name: tactic.name, slots: tactic.slots });
+        store.set(lineupKey, next);
+        if (JSON.stringify(store.get(lineupKey)) !== JSON.stringify(next)) return 'Your browser could not save the plan.';
+        location.reload();
+        return '';
+      },
+      exportSetup: () => ({
+        format: 'fm27-squad-planner', version: 3, club: META.club, sourceExport: META.export, draft: JSON.stringify(s) !== base,
+        tactic: { name: tactic.name, slots: tactic.slots }, benchSlots: s.benchSlots, backupTargets: { ...s.targets },
+        players: CLUB.map((r, i) => ({ id: playerId(r), name: r.name, tier: tierOfPlayer(i), slot: slotOf(i) >= 0 ? tactic.slots[slotOf(i)].ip.position : null,
+          group: groupOf(i), cover: [] }))
+      })
+    };
+  }
+
+  /* After a tactic change, keep each committed starter in its slot and move their stored group to the slot's new group. */
+  function regroupPlan(tactic) {
+    if (savedLineup.version !== 3) return;
+    const groups = {};
+    (savedPlan.xi || []).forEach((id, n) => {
+      const r = clubById(id), g = n < tactic.slots.length ? slotGroup(tactic, n) : null;
+      if (r && g && g !== homeGroup(r) && canMoveGroup(r, g)) groups[id] = g;
+    });
+    store.set(lineupKey, { ...savedLineup, groups });
   }
 
   function downloadSquadSetup(setup) {
     const blob = new Blob([JSON.stringify(setup, null, 2) + '\n'], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob), link = document.createElement('a');
     const club = setup.club.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     link.href = url;
     link.download = club + '-squad-planner' + (setup.draft ? '-draft' : '') + '.json';
@@ -1900,160 +2197,6 @@
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-/* 55_squad_moves.js: Pointer and keyboard moves between planner destinations. */
-  function bindSquadMoves(host, move, announce, resolveTarget, canCover, toggleCover) {
-    const card = el => el?.closest('[data-player]');
-    const hint = document.createElement('div');
-    hint.className = 'ndfloating';
-    hint.setAttribute('aria-hidden', 'true');
-    let gesture = null, picked = null, coverPicked = false, highlighted = null, frame = 0, suppressClick = false;
-
-    const targetAt = (el, cover) => el && host.contains(el) ? resolveTarget(el, cover) : null;
-    const valid = (i, dest, cover) => dest && (cover ? canCover(i, dest.position) :
-      dest.player !== i && (!dest.group || canMoveGroup(CLUB[i], dest.group)));
-
-    function mark(el) {
-      if (highlighted === el) return;
-      highlighted?.classList.remove('ndover');
-      highlighted = el;
-      highlighted?.classList.add('ndover');
-    }
-
-    function setCoverMode(on) {
-      if (host.classList.contains('ndcovering') === on) return;
-      host.classList.toggle('ndcovering', on);
-      host.querySelectorAll('[data-cover-position]').forEach(button => { button.tabIndex = on ? 0 : -1; });
-    }
-
-    function select(el, cover = false) {
-      picked?.setAttribute('aria-pressed', 'false');
-      picked = el;
-      coverPicked = cover;
-      host.classList.toggle('ndpicked', Boolean(el));
-      el?.setAttribute('aria-pressed', 'true');
-      setCoverMode(cover);
-      announce(el ? (cover ? 'Choose a position for ' + CLUB[+el.dataset.player].name + ' to cover.' :
-        'Selected ' + CLUB[+el.dataset.player].name + '. Choose a player to swap or a lane to move into.') : '');
-    }
-
-    function clear() {
-      cancelAnimationFrame(frame);
-      frame = 0;
-      if (gesture?.el.hasPointerCapture(gesture.id)) gesture.el.releasePointerCapture(gesture.id);
-      gesture?.el.classList.remove('ndlifted');
-      gesture = null;
-      host.classList.remove('nddragging');
-      hint.remove();
-      mark(null);
-      select(null);
-    }
-
-    function finish(source, dest, cover = false) {
-      const i = +source.dataset.player;
-      if (cover) {
-        clear();
-        if (!valid(i, dest, true)) { announce('Choose a different compatible position to cover.'); return; }
-        const adding = toggleCover(i, dest.position);
-        announce(CLUB[i].name + (adding ? ' now covers ' : ' no longer covers ') + dest.label + '.');
-        return;
-      }
-      if (dest?.player === i) { clear(); return; }
-      if (!valid(i, dest)) {
-        clear();
-        announce(dest ? 'Goalkeepers and outfield players use separate position groups.' : 'Drop onto a squad lane or one of your players.');
-        return;
-      }
-      clear();
-      if (move(i, dest)) announce(CLUB[i].name + ' moved to ' + dest.label + '.');
-      else announce(CLUB[i].name + ' is already in that lane.');
-    }
-
-    function scrollContainer(el) {
-      while (el) {
-        if (el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY)) return el;
-        el = el.parentElement;
-      }
-      return document.scrollingElement;
-    }
-
-    function markAtPointer() {
-      const { x, y, el, cover } = gesture;
-      const dest = targetAt(document.elementFromPoint(x, y), cover);
-      mark(valid(+el.dataset.player, dest, cover) ? dest.element : null);
-    }
-
-    function scrollNearEdge() {
-      if (!gesture?.active) return;
-      if (!host.isConnected) { clear(); return; }
-      const { scroll, y, x } = gesture;
-      const box = scroll.getBoundingClientRect();
-      if (x >= box.left && x <= box.right) {
-        const top = Math.max(box.top, 0), bottom = Math.min(box.bottom, innerHeight);
-        const speed = y < top + 40 ? -12 : y > bottom - 40 ? 12 : 0;
-        if (speed) {
-          scroll.scrollTop += speed;
-          markAtPointer();
-        }
-      }
-      frame = requestAnimationFrame(scrollNearEdge);
-    }
-
-    host.addEventListener('dragstart', e => { if (card(e.target)) e.preventDefault(); });
-    host.addEventListener('pointerdown', e => {
-      suppressClick = false;
-      const el = card(e.target);
-      if (!el || !e.isPrimary || e.button !== 0 || (e.pointerType !== 'mouse' && !e.target.closest('.ndgrip'))) return;
-      closeTip();
-      gesture = { el, id: e.pointerId, startX: e.clientX, startY: e.clientY, cover: e.shiftKey, active: false, scroll: scrollContainer(el) };
-      el.setPointerCapture(e.pointerId);
-    });
-    host.addEventListener('pointermove', e => {
-      if (gesture?.id !== e.pointerId) return;
-      const { el, startX, startY } = gesture;
-      gesture.x = e.clientX;
-      gesture.y = e.clientY;
-      if (!gesture.active) {
-        if (Math.hypot(e.clientX - startX, e.clientY - startY) < 6) return;
-        gesture.active = true;
-        select(null);
-        host.classList.add('nddragging');
-        el.classList.add('ndlifted');
-        document.body.append(hint);
-        frame = requestAnimationFrame(scrollNearEdge);
-      }
-      gesture.cover ||= e.shiftKey;
-      setCoverMode(gesture.cover);
-      hint.textContent = gesture.cover ? 'Cover · ' + CLUB[+el.dataset.player].name : CLUB[+el.dataset.player].name;
-      gesture.scroll = scrollContainer(document.elementFromPoint(e.clientX, e.clientY) || el);
-      hint.style.left = e.clientX + 'px';
-      hint.style.top = e.clientY + 'px';
-      markAtPointer();
-    });
-    host.addEventListener('pointerup', e => {
-      if (gesture?.id !== e.pointerId) return;
-      const { el, active } = gesture;
-      if (!active) { gesture = null; return; }
-      suppressClick = true;
-      const cover = gesture.cover || e.shiftKey;
-      finish(el, targetAt(document.elementFromPoint(e.clientX, e.clientY), cover), cover);
-    });
-    host.addEventListener('pointercancel', clear);
-    host.addEventListener('lostpointercapture', e => { if (gesture?.id === e.pointerId) clear(); });
-    host.addEventListener('click', e => {
-      if (suppressClick && e.detail > 0) { e.preventDefault(); e.stopImmediatePropagation(); return; }
-      const el = card(e.target);
-      const picker = e.target.closest('[data-slot-pick]');
-      if (e.target.closest('[data-pick-cover], [data-remove-cover]') || (picker && !picked)) return;
-      if (picked) {
-        const dest = targetAt(e.target, coverPicked);
-        if (dest) { e.stopImmediatePropagation(); finish(picked, dest, coverPicked); }
-      } else if (el) { closeTip(); select(el); }
-    }, true);
-    host.addEventListener('keydown', e => {
-      if (e.key === 'Escape' && (picked || gesture)) { e.stopPropagation(); clear(); }
-    });
-    return { clear, pickCover: el => { clear(); select(el, true); } };
   }
 /* 56_page_grid_needs.js: Pages: Team Percentile Grid, Positional Needs, Targets. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   PAGE.teamgrid = function (v) {
@@ -2153,332 +2296,723 @@
       host.addEventListener('mouseleave', hideTip);
       fb.bind(v, draw); let w0 = 0; const fit = el => { if (el.clientWidth === w0) return; w0 = el.clientWidth; nar = cardW(el) <= 620; draw(); }; fit(host); mount(host, fit);
   };
-/* 57_page_squad_planner.js: Combined tactical XI, matchday availability and group analysis. */
-  const plannerDefaults = () => META.slots || { GK: [1, 1], CB: [2, 1], 'FB/WB': [2, 2], 'CM/DM': [2, 2], 'Wide/AM': [3, 2], ST: [1, 1] };
-  const pitchPoint = code => {
-    const [, g, x, y] = POSITIONS[code];
-    return '--x:' + x + '%;--y:' + y + '%;--position-color:' + grpColor(g);
+/* 56_squad_eval.js: Squad Planner evaluation: a player's percentile in any position group, the per-group needs report,
+   the draft XI against the league's lineups (centred, 42_models_dotpage.js) and the plan checks. */
+  /* Position percentile in group g. In the player's own group it is posPct; elsewhere their GAR moves by the difference in replacement level. */
+  function pctAt(r, g) {
+    if (g === r.grp) return posPct(r);
+    const pool = LEAGUE.filter(q => q.grp === g);
+    return pool.length ? pctRank(pool, { gar: r.gar + META.repl[r.grp].total - META.repl[g].total }, q => q.gar) : null;
+  }
+
+  function groupReport(plan, g) {
+    const all = CLUB.map((r, i) => i);
+    const natural = i => homeGroup(CLUB[i]) === g;
+    const cand = tier => all.filter(i => plan.tier(i) === tier && (natural(i) || plan.coversGroup(i, g)))
+      .sort((a, b) => Number(natural(b)) - Number(natural(a)) || (pctAt(CLUB[b], g) ?? 0) - (pctAt(CLUB[a], g) ?? 0));
+    const slots = plan.tactic.slots.map((_, n) => n).filter(n => slotGroup(plan.tactic, n) === g);
+    const starters = slots.filter(n => plan.playerAt(n) != null).map(n => plan.playerAt(n));
+    const bench = cand('bench'), deep = cand('deep');
+    const inXI = all.filter(i => plan.tier(i) === 'xi' && plan.groupOf(i) !== g && plan.coversGroup(i, g));
+    const backups = bench.concat(deep, inXI);
+    const others = all.filter(i => plan.tier(i) === 'others' && natural(i)).sort((a, b) => CLUB[b].min - CLUB[a].min);
+    const out = all.filter(i => plan.tier(i) === 'out' && natural(i));
+    const mean = list => list.length ? d3.mean(list, i => pctAt(CLUB[i], g)) : null;
+    const target = plan.target(g), missStart = slots.length - starters.length, missBack = Math.max(0, target - backups.length);
+    const flags = [];
+    if (missStart) flags.push(missStart + ' starting slot' + (missStart > 1 ? 's' : '') + ' empty');
+    if (missBack) flags.push(missBack + ' backup' + (missBack > 1 ? 's' : '') + ' short');
+    if (target && !bench.length && backups.length) flags.push('No bench cover');
+    if (backups.length && backups.every(i => inXI.includes(i))) flags.push('Covered only by starters');
+    const startPct = mean(starters), backPct = mean(bench.concat(deep));
+    return { g, slots, starters, bench, deep, inXI, backups, others, out, target, missing: missStart + missBack, flags,
+      startPct, backPct, drop: startPct != null && backPct != null ? startPct - backPct : null,
+      top: LEAGUE.filter(r => r.grp === g && !r.club).sort((a, b) => b.gar - a.gar).slice(0, 3) };
+  }
+
+  /* One tactic slot as a row of the same shape as a group row: its starter, and the group's players who can cover it
+     (their group, or a cover position set on this slot's in or out of possession position). */
+  function slotReport(plan, n, rep) {
+    const slot = plan.tactic.slots[n], codes = [slot.ip.position, slot.oop.position], i = plan.playerAt(n);
+    const can = j => j !== i && (homeGroup(CLUB[j]) === rep.g || plan.cover(j).some(p => codes.includes(p)));
+    const bench = rep.bench.filter(can), deep = rep.deep.filter(can), inXI = rep.inXI.filter(can), backups = bench.concat(deep, inXI);
+    const mean = list => list.length ? d3.mean(list, j => pctAt(CLUB[j], rep.g)) : null;
+    const startPct = i == null ? null : pctAt(CLUB[i], rep.g), backPct = mean(bench.concat(deep));
+    const flags = (i == null ? ['Starter empty'] : []).concat(backups.length ? [] : ['No cover']);
+    return { ...rep, n, slot, slots: [n], starters: i == null ? [] : [i], bench, deep, inXI, backups, others: rep.others.filter(can), out: rep.out.filter(can),
+      target: 0, missing: (i == null) + !backups.length, flags, startPct, backPct, drop: startPct != null && backPct != null ? startPct - backPct : null };
+  }
+
+  /* Draft XI as raw per-90 sums against other clubs' estimated lineups, centred on the average complete lineup. */
+  function xiReport(plan) {
+    const xs = plan.starters();
+    if (!validXI(xs)) return null;
+    const rows = centerTeamComponents(lineupTeamRows(xs).filter(t => t.n === 11));
+    const me = rows.find(t => t.club);
+    const part = k => {
+      const vals = rows.flatMap(t => t[k] == null ? [] : [t[k]]);
+      if (me[k] == null) return { k, v: null };
+      return { k, v: me[k], rank: 1 + vals.filter(x => x > me[k]).length, n: vals.length, tier: teamTier(teamPct(me[k], vals)) };
+    };
+    return { parts: ['gs', 'gc', 'gp', 'gg', 'total'].map(part), n: rows.length };
+  }
+
+  function planChecks(plan, reports) {
+    const out = [], names = list => list.map(i => surnameOf(CLUB[i].name)).join(', ');
+    const empty = plan.tactic.slots.flatMap((s, n) => plan.playerAt(n) == null ? [s.ip.position] : []);
+    if (empty.length) out.push({ bad: true, text: 'Empty starting slots: ' + empty.join(', ') + '.' });
+    if (plan.benchCount() > plan.benchSlots()) out.push({ bad: true, text: 'Bench over its limit: ' + plan.benchCount() + ' players for ' + plan.benchSlots() + ' places.' });
+    const benchGK = CLUB.some((r, i) => plan.tier(i) === 'bench' && (homeGroup(r) === 'GK'));
+    if (!benchGK) out.push({ bad: true, text: 'No goalkeeper on the bench.' });
+    const moved = plan.changedSlots();
+    if (moved.length) out.push({ bad: true, text: 'The tactic changed since this plan was committed. Check the starters at ' +
+      moved.map(n => slotLabel(plan.tactic.slots[n])).join(', ') + '.' });
+    const sole = CLUB.map((_, i) => i).filter(i => plan.tier(i) === 'xi' && reports.filter(rep => rep.backups.length === 1 && rep.backups[0] === i).length >= 2);
+    if (sole.length) out.push({ bad: true, text: names(sole) + (sole.length > 1 ? ' are' : ' is') + ' the only cover for two or more groups while starting.' });
+    const uncovered = reports.filter(rep => !rep.backups.length && rep.target).map(rep => rep.g);
+    if (uncovered.length) out.push({ bad: true, text: 'No cover at all: ' + uncovered.join(', ') + '.' });
+    const away = plan.tactic.slots.flatMap((_, n) => { const i = plan.playerAt(n); return i != null && homeGroup(CLUB[i]) !== slotGroup(plan.tactic, n) ? [i] : []; });
+    if (away.length) out.push({ bad: false, text: 'Starting outside their export position group: ' + names(away) + ' (marked *).' });
+    return out;
+  }
+/* 56_squad_strength.js: the Squad Planner row header figures. Strength weights each player by expected minutes: per slot the
+   starter 85%, the first backup 12%, the second 3% (an estimate until it is measured from the league exports). An empty share
+   counts as the league's worst value (percentile 0, the group's lowest GAR/90), so a missing player is worse than a weak one.
+   The gap is against the median of the other clubs, with their players in minutes order taking the same shares. */
+  const SHARE = [0.85, 0.12, 0.03];
+  /* Not ours to count on next season: the contract is ending, the player is only here on loan, is transfer listed or is marked
+     as leaving. Marking a player as re-signing overrides all of these. */
+  const leaving = (plan, i) => {
+    const r = CLUB[i], set = plan.flags ? plan.flags(i) : [];
+    return !set.includes('resigning') && (set.includes('leaving') || r.ending || Boolean(r.ol) || r.ts === 'Listed');
   };
-  const pitchLines = '<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" class="ndpitch-lines">' +
-    '<path d="M2 2H98V98H2Z M2 50H98 M24 2V16H76V2 M24 98V84H76V98 M39 2V7H61V2 M39 98V93H61V98"/>' +
-    '<ellipse cx="50" cy="50" rx="12" ry="9"/><circle cx="50" cy="50" r=".5"/></svg>';
-  const compactName = (r, low = true) => esc(playerDisplayName(r.name)) + (low && r.low ? ' *' : '');
-  const plannerRating = pc => {
-    const t = qTier(pc);
-    return '<span class="ndrating" style="background:' + t.bg + ';color:' + t.fg + '">' + nthP(pc) + '</span>';
-  };
+  const garFloor = g => d3.min(LEAGUE.filter(r => r.grp === g && r.gar != null), r => r.gar) ?? 0;
+  /* starters and backups are lists of player rows, best backups first; k slots */
+  function shareStrength(starters, backups, k, g, pct) {
+    const floor = garFloor(g), w = [], put = (r, s) => w.push({ r, s });
+    for (let n = 0; n < k; n++) put(starters[n], SHARE[0]);
+    for (let n = 0; n < 2 * k; n++) put(backups[n], n < k ? SHARE[1] : SHARE[2]);
+    const tot = d3.sum(w, x => x.s);
+    return { str: d3.sum(w, x => x.s * (x.r ? (pct(x.r) ?? 0) : 0)) / tot, gar: d3.sum(w, x => x.s * (x.r && x.r.gar != null ? x.r.gar : floor)) / tot };
+  }
+  const medianCache = new Map();
+  function leagueMedian(g, k) {
+    const key = g + '|' + k;
+    if (!medianCache.has(key)) {
+      const teams = d3.groups(LEAGUE.filter(r => r.grp === g && !r.club), r => r.team);
+      medianCache.set(key, d3.median(teams, ([, rs]) => {
+        const by = rs.slice().sort((a, b) => b.min - a.min);
+        return shareStrength(by.slice(0, k), by.slice(k).sort((a, b) => (posPct(b) ?? 0) - (posPct(a) ?? 0)), k, g, posPct).str;
+      }) ?? 50);
+    }
+    return medianCache.get(key);
+  }
+  /* Header figures and statuses (worst first, wording set by the user) for a group row or a position row. */
+  function rowHeader(plan, rep) {
+    const g = rep.g, k = rep.slots.length, P = i => CLUB[i], at = r => r.low ? null : pctAt(r, g);
+    const starters = rep.slots.map(n => plan.playerAt(n)).filter(i => i != null && !plan.unavailable(i)).map(P);
+    const backs = rep.bench.map(P).sort((a, b) => (at(b) ?? -1) - (at(a) ?? -1));
+    const s = shareStrength(starters, backs, k, g, at), med = leagueMedian(g, k);
+    const deep = rep.bench.concat(rep.deep), miss = k - starters.length, flags = [];
+    if (miss) flags.push(miss > 1 ? 'No Starters' : 'No Starter');
+    if (rep.slot && !rep.backups.length) flags.push('No Cover');
+    if (!rep.slot && rep.bench.length < rep.target) flags.push('Not Enough Backup');
+    if (rep.backups.length && !rep.bench.length && (rep.slot || rep.target)) flags.push('No Bench Cover');
+    if (rep.backups.length && rep.backups.every(i => plan.slotOf(i) >= 0)) flags.push('Covered Only By Starters');
+    if (rep.out.length) flags.push(rep.out.length + ' Unavailable');
+    const exp = rep.starters.concat(deep).filter(i => leaving(plan, i)).length;
+    if (exp) flags.push(exp + ' Expiring');
+    if (deep.length && deep.every(i => CLUB[i].low)) flags.push('Backups Unproven');
+    const mean = list => list.length && list.some(i => !CLUB[i].low) ? d3.mean(list.filter(i => !CLUB[i].low), i => CLUB[i].gar) : null;
+    return { str: Math.round(s.str), gap: Math.round(s.str - med), garW: s.gar, flags,
+      startGar: starters.length ? d3.sum(starters, r => r.gar ?? 0) : null, backGar: mean(deep), fewBack: deep.length > 0 && deep.every(i => CLUB[i].low) };
+  }
+  const statusSev = f => /No Starter|No Cover/.test(f) ? 1 : /Not Enough|No Bench|Only By/.test(f) ? 2 : /Unavailable|Expiring/.test(f) ? 3 : 4;
+/* 57_page_squad_planner.js: Squad Planner page, being rebuilt in stages: group headers, the positions laid out as a pitch (header,
+   starter, two covers), the bench and the pool. Placements live in 55_squad_board.js; dragging in 57_squad_dnd.js. */
   PAGE.needs = function (v) {
-    const draft = squadDraft(plannerDefaults());
-    const rows = CLUB.map((r, i) => ({ r, i })).sort((a, b) => a.r.name.localeCompare(b.r.name));
-    const model = teamModel();
-    const state = { view: 'pitch' };
-    const viewFilter = filterBar(state, [{ k: 'view', label: 'View', opts: [['pitch', 'Combined tactic'], ['groups', 'Position groups']] }]);
-    v.innerHTML = '<div class="page ndpg">' +
-      ph('Squad Planner', '<span class="nddrag-legend"><span><b>Drag</b> to move or swap</span><span><kbd>Shift</kbd> + drag to toggle cover</span><span><b>Cover</b>, then select a position</span></span>') +
-      '<div class="ndtoolbar"><div class="ndfb">' + viewFilter.html + '<div class="ndtools"><span class="ndsum"></span>' +
-      '<div class="ndbench" role="group" aria-label="Bench slots"><button type="button" data-bench-slots="-1" aria-label="Fewer bench slots">&minus;</button>' +
-      '<span class="ndbench-count"></span><button type="button" data-bench-slots="1" aria-label="More bench slots">+</button></div>' +
-      '<button type="button" class="ndexport" data-export-setup>Export setup</button>' +
-      '<div class="ndsave-actions" hidden><button type="button" data-commit>Commit</button>' +
-      '<button type="button" data-cancel>Cancel</button></div></div></div></div><p class="ndfeedback" role="status"></p>' +
-      '<div class="ndstage"></div><dialog class="ndcoverdialog" aria-labelledby="nd-detail-title"><h2 id="nd-detail-title"></h2>' +
-      '<div class="nd-detail"></div><form method="dialog"><button type="submit">Close</button></form></dialog></div>';
-    const stage = v.querySelector('.ndstage'), pending = v.querySelector('.ndsave-actions'), dialog = v.querySelector('.ndcoverdialog');
-    const feedback = v.querySelector('.ndfeedback'), detail = dialog.querySelector('.nd-detail');
-    const expanded = { backups: false, others: true, injured: true };
-    let feedbackTimer;
-    const summarize = text => {
-      clearTimeout(feedbackTimer);
-      feedback.textContent = text;
-      if (text) feedbackTimer = setTimeout(() => { feedback.textContent = ''; }, 4500);
-    };
-    const playersIn = lane => rows.filter(({ i }) => draft.at(i).lane === lane);
-    const sameSide = (a, b) => a === b ? a : a + ' / ' + b;
-    const positionsOf = slot => [slot.ip.position, slot.oop.position];
+    const board = squadBoard(META.club === 'Greenock Morton'); // for now Morton starts with everyone in the pool
+    const item = (badge, name) => '<span class="splg">' + badge + name + '</span>';
+    const legend = '<span class="splegend"><span class="splgset" aria-label="Statuses from the export">' +
+      Object.entries(DATA_STATUSES).map(([k, [short, name]]) => item('<span class="spdes ' + k + '">' + short + '</span>', name)).join('') +
+      '</span><span class="splgset drag" aria-label="Drag one of these onto a player, drag it off to remove">' +
+      Object.keys(DESIGNATIONS).map(k => item(desigBadge(k), DESIGNATIONS[k][1])).join('') + '</span></span><span class="spmsg" role="status"></span>';
+    v.innerHTML = '<div class="page sppg">' + ph('Squad Planner', '', legend + '<span class="sphdacts"><button type="button" class="spbtn" data-undo>Undo</button><button type="button" class="spbtn" data-redo>Redo</button><button type="button" class="spbtn" data-reset>Reset</button><button type="button" class="spbtn primary" data-commit>Commit</button><button type="button" class="spbtn" data-export>Export setup</button></span>') +
+      '<div class="spsplit"><section class="spmainsec" aria-label="Main"><div class="sprows"><div class="spgcol"></div><div class="spfield"></div></div></section>' +
+      '<div class="spside"><section class="spbenchsec" aria-label="Bench"></section><section class="sppoolsec" data-zone="pool" aria-label="Pool"></section></div></div></div>';
+    const page = v.querySelector('.sppg'), main = v.querySelector('.spmainsec'), rows = main.firstChild;
+    const phoneMq = matchMedia('(max-width:900px), (max-width:1000px) and (max-height:500px) and (orientation:landscape)');
 
-    function benchRow(i) {
-      const pos = draft.at(i).position, slots = draft.tactic.slots;
-      const ip = slots.findIndex(slot => slot.ip.position === pos);
-      if (ip >= 0) return ip;
-      const oop = slots.findIndex(slot => slot.oop.position === pos);
-      if (oop >= 0) return oop;
-      const [, g, x, y] = POSITIONS[pos];
-      const compatible = slots.map((slot, n) => {
-        const [, group, sx, sy] = POSITIONS[slot.ip.position];
-        return { n, group, distance: Math.abs(sx - x) + Math.abs(sy - y) };
-      }).filter(slot => slot.group === g);
-      compatible.sort((a, b) => a.distance - b.distance);
-      return compatible[0]?.n ?? -1;
-    }
-
-    function coverAt(slot) {
-      const eligible = playersIn('backups');
-      const primary = eligible.filter(({ i }) => positionsOf(slot).includes(draft.at(i).position));
-      const secondary = eligible.filter(({ i }) => !primary.some(p => p.i === i) &&
-        draft.at(i).covers.some(p => p === slot.ip.position || p === slot.oop.position));
-      const cover = secondary.concat(primary);
-      if (!cover.length) return '';
-      const [{ r, i }] = cover;
-      const shared = secondary.some(p => p.i === i);
-      return '<span class="ndpitch-cover' + (shared ? ' shared' : '') + '" title="' +
-        esc(cover.map(p => p.r.name + (secondary.includes(p) ? ' (secondary cover)' : '')).join(', ')) + '">' +
-        esc(playerDisplayName(r.name).split(',')[0]) + (cover.length > 1 ? ' +' + (cover.length - 1) : '') + '</span>';
-    }
-    function pitchSlot(slot, n) {
-      const index = draft.playerAt(n), r = index == null ? null : CLUB[index];
-      const { ip, oop } = slot;
-      const data = r ? ' data-player="' + index + '" aria-pressed="false"' : ' data-slot-pick="' + n + '"';
-      const label = (r ? playerDisplayName(r.name) + ', ' : 'Assign ') + ip.position + ' ' + ip.role +
-        ', Out of Possession ' + oop.position + ' ' + oop.role;
-      const injured = playersIn('injured').filter(({ i }) => [ip.position, oop.position].includes(draft.at(i).position));
-      const injuredBadge = injured.length ? '<span class="ndpitch-cover injured" title="' + esc(injured.map(p => p.r.name).join(', ')) +
-        '">' + injured.length + ' injured</span>' : '';
-      return '<div class="ndpitch-slot" data-tactic-slot="' + n + '" style="' + pitchPoint(ip.position) + '">' +
-        '<button type="button" class="ndpitch-player"' + data + ' aria-label="' + esc(label) + '">' +
-        '<span class="ndpitch-pos">' + esc(sameSide(ip.position, oop.position)) + '</span>' +
-        '<strong>' + (r ? esc(playerDisplayName(r.name).split(',')[0]) : 'Vacant') + '</strong><small>' + esc(sameSide(ip.role, oop.role) || 'Role unset') +
-        '</small>' + (r ? '<span class="ndgrip" aria-hidden="true">&#10247;</span>' : '') + '</button>' +
-        (r ? '<button class="ndslot-action" type="button" data-slot-pick="' + n + '" aria-label="' + esc('Choose player for ' + POSITIONS[ip.position][0]) + '">↔</button>' : '') +
-        coverAt(slot) + injuredBadge + '</div>';
-    }
-    function rosterPlayer({ r, i }, slot = null) {
-      const a = draft.at(i);
-      const phase = slot == null ? null : draft.tactic.slots[slot];
-      const position = phase ? sameSide(phase.ip.position, phase.oop.position) : a.position;
-      const edit = slot == null ? 'data-pick-cover="' + i + '" aria-pressed="false"' : 'data-slot-pick="' + slot + '"';
-      return '<div class="ndentry"' + (slot == null ? '' : ' data-tactic-slot="' + slot + '"') +
-        '><button type="button" class="ndp ndplayer" data-player="' + i + '" aria-pressed="false" title="' + esc(r.name) +
-        '"><strong class="nm">' + compactName(r) + '</strong><span class="ndplayer-meta"><b>' + position + '</b>' +
-        (phase ? '<span class="ndassignment-role">' + esc(sameSide(phase.ip.role, phase.oop.role)) + '</span>' : '') +
-        plannerRating(posPct(r)) + '<small>' + f0(r.min) + ' min</small></span><span class="ndgrip" aria-hidden="true">&#10247;</span></button>' +
-        '<button type="button" class="ndcover-action" ' + edit + (phase ? ' aria-haspopup="dialog"' : '') + ' aria-label="' +
-        esc(phase ? 'Choose player for ' + POSITIONS[phase.ip.position][0] : 'Choose cover position for ' + r.name) + '">' +
-        (phase ? 'Replace' : a.covers.length ? 'Cover (' + a.covers.length + ')' : 'Cover') + '</button></div>';
-    }
-    function secondaryCard({ r, i }, positions) {
-      const codes = draft.at(i).covers.filter(p => positions.includes(p));
-      return '<button type="button" class="ndsecondary" data-remove-cover="' + i + '" data-remove-positions="' + codes.join(',') +
-        '" aria-label="' + esc('Remove ' + codes.join(' and ') + ' cover for ' + r.name) + '"><b>' + compactName(r, false) +
-        '</b><small>' + codes.join(' / ') + ' cover <span aria-hidden="true">?</span></small></button>';
-    }
-    function lineupRows() {
-      const bench = playersIn('backups');
-      return '<section class="ndstarting" aria-label="Starting XI and bench by position">' +
-        '<div class="ndline-head"><span>Position</span><span>Starter</span><span>Bench cover</span></div>' +
-        draft.tactic.slots.map((slot, n) => {
-          const i = draft.playerAt(n), primary = bench.filter(p => benchRow(p.i) === n);
-          const shared = bench.filter(p => !primary.includes(p) && draft.at(p.i).covers.some(pos => positionsOf(slot).includes(pos)));
-          const keeper = slot.ip.position === 'GK';
-          const codes = [...new Set(positionsOf(slot))], role = sameSide(slot.ip.role, slot.oop.role);
-          const positionButtons = codes.map(p => '<button type="button" class="ndline-code" data-cover-position="' + p +
-            '" tabindex="-1" aria-label="Cover ' + esc(POSITIONS[p][0]) + '">' + p + '</button>').join('<span aria-hidden="true">/</span>');
-          const starter = i == null ? '<div class="ndentry ndvacant" data-tactic-slot="' + n + '">' +
-            '<button type="button" data-slot-pick="' + n + '">Choose player</button></div>' : rosterPlayer({ r: CLUB[i], i }, n);
-          return '<div class="ndline-row" data-cover-row="' + slot.ip.position + '" style="--position-color:' + grpColor(positionGroup(slot.ip.position)) + '">' +
-            '<div class="ndline-position"><div class="ndline-codes">' + positionButtons + '</div><small>' + esc(role) + '</small></div><div class="ndline-starter">' + starter +
-            '</div><div class="ndline-cover" data-roster-lane="backups" data-bench-position="' + slot.ip.position + '">' +
-            primary.map(p => rosterPlayer(p)).join('') + shared.map(p => secondaryCard(p, codes)).join('') +
-            ((!primary.length && !shared.length) ? '<button type="button" class="nddestination" aria-label="Move to bench at ' +
-              esc(POSITIONS[slot.ip.position][0]) + '">Drop ' + (keeper ? 'keeper' : 'cover') + ' here</button>' : '') + '</div></div>';
-        }).join('') + '</section>';
-    }
-    function roster(lane) {
-      const list = playersIn(lane).filter(p => lane !== 'backups' || benchRow(p.i) < 0);
-      if (lane === 'backups' && !list.length) return '';
-      const label = lane === 'backups' ? 'Bench without a matching position' : laneNames[lane];
-      return '<details class="ndroster-lane" data-roster-lane="' + lane + '"' + (expanded[lane] ? ' open' : '') +
-        '><summary><b>' + label + '</b><span>' + list.length + '</span></summary>' +
-        '<div class="ndrw">' + list.map(row => rosterPlayer(row)).join('') + '<button type="button" class="nddestination' +
-        (list.length ? ' ndhasplayers' : '') + '">Move here</button></div></details>';
-    }
-    function groupTable() {
-      const cells = ['Position group', 'Team tier', 'vs League Avg.', 'Starter percentile', 'Starters', 'Bench', 'Shared cover', 'Out of squad', 'Injured'];
-      const body = GROUPS.map(g => {
-        const own = rows.filter(({ i }) => positionGroup(draft.at(i).position) === g);
-        const xi = own.filter(({ i }) => draft.at(i).lane === 'starters');
-        const pc = d3.mean(xi, ({ r }) => posPct(r));
-        const tierValue = t => t.groups[g];
-        const shared = playersIn('backups').filter(({ i }) => positionGroup(draft.at(i).position) !== g &&
-          draft.at(i).covers.some(p => positionGroup(p) === g)).length;
-        const footer = ['backups', 'others', 'injured'].map(l => own.filter(({ i }) => draft.at(i).lane === l).length);
-        return '<tr><th scope="row" style="--position-color:' + grpColor(g) + '">' + g + '</th><td data-label="Team tier">' +
-          model.qtile(model.ord(tierValue), tierValue) + '</td><td data-label="vs League Avg.">' + teamValue(tierValue(model.me)) + '</td><td data-label="Starter percentile">' +
-          (pc == null ? '–' : plannerRating(pc)) + '</td><td data-label="Starters">' + xi.length + '</td><td data-label="Bench">' +
-          footer[0] + '</td><td data-label="Shared cover">' + shared + '</td><td data-label="Out of squad">' + footer[1] +
-          '</td><td data-label="Injured">' + footer[2] + '</td></tr>';
-      }).join('');
-      return '<div class="ndanalysis"><p class="hint">' + TEAM_METHOD + TEAM_GROUP_NOTE + '</p><table class="ndgroup-table"><thead><tr>' + cells.map(c => '<th scope="col">' + c + '</th>').join('') +
-        '</tr></thead><tbody>' + body + '</tbody></table><p class="hint">Team tiers and player percentiles use the committed position groups. Shared cover counts each available player once per group.</p></div>';
-    }
-    function draw(focus) {
-      const starters = draft.tactic.slots.filter((_, i) => draft.playerAt(i) != null).length;
-      const benchCount = draft.benchCount(), benchSlots = draft.benchSlots();
-      v.querySelector('.ndsum').innerHTML = '<b>' + starters + ' / 11</b> starters';
-      v.querySelector('.ndbench-count').innerHTML = '<b>' + benchCount + ' / ' + benchSlots + '</b> bench';
-      v.querySelector('.ndbench').classList.toggle('over-limit', benchCount > benchSlots);
-      pending.hidden = !draft.changed();
-      const scroll = stage.querySelector('.ndrosters')?.scrollTop || 0;
-      stage.innerHTML = state.view === 'groups' ? groupTable() :
-        '<div class="ndboard"><div class="ndrosters" aria-label="Matchday squad">' + lineupRows() + '</div><aside class="ndcontext">' +
-        '<section class="ndpitch-card ndpitch-preview"><header><h2>' + esc(draft.tactic.name) + '</h2><a href="#tactic">Edit tactic</a></header>' +
-        '<div class="ndpitch" aria-label="Combined tactic preview">' + pitchLines + draft.tactic.slots.map(pitchSlot).join('') + '</div></section>' +
-        '<div class="ndreserves">' + ['backups', 'others', 'injured'].map(roster).join('') + '</div></aside></div>';
-      const rosterHost = stage.querySelector('.ndrosters');
-      if (rosterHost) rosterHost.scrollTop = scroll;
-      if (focus != null) stage.querySelector('[data-player="' + focus + '"]')?.focus({ preventScroll: true });
-    }
-    function dropTarget(el, covering) {
-      if (covering) {
-        const code = el.closest('[data-cover-position]'), row = el.closest('[data-cover-row]'), pitch = el.closest('.ndpitch-slot');
-        const position = code?.dataset.coverPosition || row?.dataset.coverRow ||
-          (pitch && draft.tactic.slots[+pitch.dataset.tacticSlot].ip.position);
-        return position ? { position, label: position, element: code || row || pitch } : null;
-      }
-      const s = el.closest('[data-tactic-slot]'), lane = el.closest('[data-roster-lane]');
-      if (s) {
-        const slot = +s.dataset.tacticSlot, pos = draft.tactic.slots[slot].ip.position;
-        return { slot, player: draft.playerAt(slot), group: positionGroup(pos), label: POSITIONS[pos][0], element: s };
-      }
-      if (!lane) return null;
-      const position = lane.dataset.benchPosition;
-      return { lane: lane.dataset.rosterLane, position, group: positionGroup(position),
-        label: position ? position + ' bench' : laneNames[lane.dataset.rosterLane], element: lane };
-    }
-    const { clear: clearMove, pickCover } = bindSquadMoves(stage, (i, dest) => {
-      if (!draft.move(i, dest)) return false;
-      draw(i);
-      return true;
-    }, summarize, dropTarget, draft.canCover, (i, position) => {
-      const adding = draft.toggleCover(i, position);
-      draw(i);
-      return adding;
-    });
-    const pickStarter = n => {
-      const slot = draft.tactic.slots[n], pos = slot.ip.position;
-      const choices = rows.filter(({ r, i }) => draft.at(i).lane !== 'injured' && canMoveGroup(r, positionGroup(pos)));
-      dialog.querySelector('h2').textContent = 'Choose ' + POSITIONS[pos][0].toLowerCase();
-      detail.innerHTML = dropdown({ k: 'starter', label: 'Player', opts: [['none', 'Choose player']].concat(
-        choices.map(({ r, i }) => [String(i), compactName(r, false)])) }) +
-        (draft.playerAt(n) == null ? '' : '<button type="button" data-starter-cover>Set secondary cover</button>');
-      const dd = detail.querySelector('.dd');
-      dropSet(dd, draft.playerAt(n) == null ? 'none' : String(draft.playerAt(n)));
-      dropBind(dd, value => {
-        if (value === 'none') return;
-        draft.move(+value, { slot: n });
-        dialog.close();
-        draw(+value);
-      });
-      detail.querySelector('[data-starter-cover]')?.addEventListener('click', () => {
-        dialog.close();
-        pickCover(stage.querySelector('.ndline-starter [data-player="' + draft.playerAt(n) + '"]'));
-      });
-      dialog.showModal();
+    const drawBench = () => {
+      const n = board.benchSlots();
+      v.querySelector('.spbenchsec').innerHTML = '<div class="spbenchhd"><span>Bench</span><span class="spbench" role="group" aria-label="Bench slots"><button type="button" data-bench="-1" aria-label="Fewer bench slots">&minus;</button>' +
+        '<b class="num">' + n + '</b><button type="button" data-bench="1" aria-label="More bench slots">+</button></span></div><ol class="spslots">' +
+        Array.from({ length: n }, (_, k) => { const i = board.benchAt(k); return '<li data-zone="bench" data-n="' + k + '" aria-label="Bench slot ' + (k + 1) + '">' + (i == null ? '' : spChip(board, i, homeGroup(CLUB[i]), 'bench')) + '</li>'; }).join('') + '</ol>';
     };
-    stage.addEventListener('toggle', e => {
-      if (e.target.dataset.rosterLane) expanded[e.target.dataset.rosterLane] = e.target.open;
-    }, true);
-    stage.addEventListener('click', e => {
-      const cover = e.target.closest('[data-pick-cover]'), remove = e.target.closest('[data-remove-cover]'), slot = e.target.closest('[data-slot-pick]');
-      if (cover) pickCover(cover.closest('.ndentry').querySelector('[data-player]'));
-      if (remove) {
-        clearMove();
-        const index = +remove.dataset.removeCover;
-        draft.removeCover(index, remove.dataset.removePositions.split(','));
-        draw(index);
-        summarize('Removed secondary cover for ' + CLUB[index].name + '.');
+    const drawMain = () => {
+      rows.querySelector('.spgcol').innerHTML = ['ST', 'Wide/AM', 'CM/DM', 'FB/WB', 'CB', 'GK'].filter(g => GROUPS.includes(g)).map(g => rowHeaderHtml(board, board.groupReport(g))).join('');
+      const unit = rep => {
+        const k = rep.n, i = board.playerAt(k), slot = board.tactic.slots[k], covers = board.covers(k);
+        return '<div class="spline" data-zone="head" data-pos="' + k + '">' + positionHeaderHtml(board, rep) +
+          '<div data-zone="start">' + (i == null ? spNeed(slotLabel(slot), k) : spChip(board, i, rep.g, slotLabel(slot), k)) + '</div>' +
+          '<ol class="spcovers" aria-label="Cover for ' + esc(slotLabel(slot)) + '">' + Array.from({ length: COVER_SLOTS }, (_, c) =>
+            '<li data-zone="cover">' + (covers[c] == null ? '' : spMc(board, covers[c], board.designated(covers[c], k))) + '</li>').join('') + '</ol></div>';
+      };
+      const list = board.tactic.slots.map((_, k) => board.slotReport(k));
+      rows.querySelector('.spfield').innerHTML = pitchLines(list).map(line => '<div class="sppline' + (line.wide ? ' wide' : '') + (line.flank ? ' flank' : '') + '">' + line.reps.map(unit).join('') + '</div>').join('');
+    };
+    /* Lines from attack (top) to goalkeeper, each running left to right. */
+    const pitchLines = list => {
+      const code = rep => board.tactic.slots[rep.n].ip.position;
+      const line = c => c === 'GK' ? 7 : /^ST/.test(c) ? 0 : /^AM/.test(c) ? 1 : /^DM/.test(c) ? 3 : /^M/.test(c) ? 2 : /^WB/.test(c) ? 4 : /^D(L|R)$/.test(c) ? 5 : 6;
+      const across = c => /CL$/.test(c) ? 1 : /CR$/.test(c) ? 3 : /L$/.test(c) ? 0 : /R$/.test(c) ? 4 : 2;
+      return d3.range(8).map(y => {
+        const reps = list.filter(r => line(code(r)) === y).sort((a, b) => across(code(a)) - across(code(b)));
+        const outer = r => across(code(r)) === 0 || across(code(r)) === 4;
+        return { reps, wide: reps.some(outer), flank: reps.every(outer) };
+      }).filter(l => l.reps.length);
+    };
+    /* The pool holds everyone not placed anywhere, best GAR first. */
+    const drawPool = () => {
+      const order = board.pool().sort((a, b) => Number(CLUB[a].low) - Number(CLUB[b].low) || (CLUB[b].gar ?? -9) - (CLUB[a].gar ?? -9));
+      v.querySelector('.sppoolsec').innerHTML = '<div class="spbenchhd"><span>Pool</span><span class="num">' + order.length + '</span></div><div class="spmcs">' + order.map(i => spMc(board, i)).join('') + '</div>';
+    };
+    /* Desktop: where the group headers go (left column, or along the top in one or two rows) is whichever lets the cards be largest. */
+    /* A line with only wide positions can also be tucked between its neighbours, when nothing collides. */
+    const PLACES = [0, 6, 3].flatMap(cols => [false, true].map(tuck => ({ cols, tuck })));
+    const place = ({ cols, tuck }) => { rows.classList.toggle('top', cols > 0); rows.classList.toggle('tuck', tuck); rows.style.setProperty('--gc', cols || 1); };
+    const clear = () => {
+      const b = [...rows.querySelectorAll('.spfield .spline')].map(e => e.getBoundingClientRect()), f = rows.querySelector('.spfield').getBoundingClientRect();
+      return b.every((r, i) => r.top >= f.top - 1 && r.bottom <= f.bottom + 1 && b.every((q, j) => i >= j || r.right + 4 < q.left || q.right + 4 < r.left || r.bottom + 2 < q.top || q.bottom + 2 < r.top));
+    };
+    const largest = () => {
+      const fits = px => { rows.style.fontSize = px + 'px'; return rows.scrollHeight <= rows.clientHeight + 1 && rows.scrollWidth <= rows.clientWidth + 1 && clear(); };
+      let lo = 6, hi = 32;
+      for (let k = 0; k < 8; k++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; }
+      return Math.floor(lo * 4) / 4;
+    };
+    /* Then the group headers grow into whatever room is left, without taking any from the cards or passing their text size. */
+    const growGroups = () => {
+      const col = rows.querySelector('.spgcol'), head = col.querySelector('.sphd'), card = rows.querySelector('.spfield .spcard');
+      if (!head || !card) return;
+      const fits = px => { rows.style.setProperty('--gp', px + 'px'); return col.scrollHeight <= col.clientHeight + 1 && col.scrollWidth <= col.clientWidth + 1 && rows.scrollHeight <= rows.clientHeight + 1 && rows.scrollWidth <= rows.clientWidth + 1 && clear(); };
+      let lo = parseFloat(getComputedStyle(head).fontSize), hi = parseFloat(getComputedStyle(card).fontSize);
+      for (let k = 0; k < 7; k++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; }
+      rows.style.setProperty('--gp', Math.floor(lo * 4) / 4 + 'px');
+    };
+    const fit = () => {
+      rows.style.fontSize = '';
+      rows.style.removeProperty('--gp');
+      place(PLACES[0]);
+      fitSide();
+      if (!phoneMq.matches && rows.clientHeight) {
+        let best = null;
+        PLACES.forEach(at => { place(at); const px = largest(); if (!best || px > best.px) best = { at, px }; });
+        place(best.at);
+        rows.style.fontSize = best.px + 'px';
+        growGroups();
       }
-      if (slot) { clearMove(); pickStarter(+slot.dataset.slotPick); }
+      fitStatus(rows);
+    };
+    /* Bench and pool: shrink their text (and so the column) until every slot and pool card is inside without scrolling. */
+    const side = v.querySelector('.spside');
+    /* A short window puts the bench in two columns rather than shrinking its text out of reading size. */
+    const fitSide = () => {
+      side.style.fontSize = '';
+      side.classList.remove('two');
+      if (phoneMq.matches || !side.clientHeight) return;
+      const fits = () => { const list = side.querySelector('.spmcs'); return side.scrollHeight <= side.clientHeight + 1 && list.scrollHeight <= list.clientHeight + 1; };
+      const shrink = floor => {
+        side.style.fontSize = '';
+        let px = parseFloat(getComputedStyle(side).fontSize);
+        while (!fits() && px > floor) side.style.fontSize = (px -= .25) + 'px';
+        return fits();
+      };
+      if (!shrink(8)) { side.classList.add('two'); shrink(6); }
+    };
+    const history = () => { v.querySelector('[data-undo]').disabled = !board.canUndo(); v.querySelector('[data-redo]').disabled = !board.canRedo(); };
+    const redraw = () => { drawBench(); drawMain(); drawPool(); history(); fit(); };
+    drawBench(); drawMain(); drawPool(); history();
+    new ResizeObserver(() => { if (rows.isConnected) fit(); }).observe(main);
+
+    page.addEventListener('click', e => {
+      const b = e.target.closest('[data-bench]');
+      if (b) { board.setBenchSlots(board.benchSlots() + +b.dataset.bench); redraw(); }
+      else if (e.target.closest('[data-undo]')) { board.undo(); redraw(); }
+      else if (e.target.closest('[data-redo]')) { board.redo(); redraw(); }
+      else if (e.target.closest('[data-reset]')) { board.reset(); redraw(); }
+      else if (e.target.closest('[data-commit]')) {
+        const why = board.commit();
+        if (why) say(why);
+        else { sessionStorage.setItem('spcommitted', '1'); location.reload(); } // team figures are worked out at load
+      }
+      else if (e.target.closest('[data-export]')) downloadSquadSetup(board.exportSetup());
     });
-    v.querySelector('.ndbench').addEventListener('click', e => {
-      const button = e.target.closest('[data-bench-slots]');
-      if (button) { draft.adjustBenchSlots(+button.dataset.benchSlots); draw(); }
-    });
-    v.querySelector('[data-export-setup]').addEventListener('click', () => downloadSquadSetup(draft.exportSetup()));
-    pending.querySelector('[data-cancel]').addEventListener('click', () => { clearMove(); draft.cancel(); draw(); });
-    pending.querySelector('[data-commit]').addEventListener('click', () => {
-      const error = draft.commit();
-      if (error) summarize(error);
-    });
-    viewFilter.bind(v, () => { clearMove(); draw(); });
-    draw();
+    let hush = 0;
+    const say = text => {
+      const msg = v.querySelector('.spmsg');
+      msg.textContent = text;
+      clearTimeout(hush);
+      if (text) hush = setTimeout(() => { msg.textContent = ''; }, 3500);
+    };
+    bindSquadDrag(page, board, redraw, say);
+    if (sessionStorage.getItem('spcommitted')) { sessionStorage.removeItem('spcommitted'); say('Plan committed.'); }
   };
-/* 57_page_tactic.js: Edit both phases of the shared formation. */
+/* 57_page_tactic.js: Tactic page. Defines the shape only: eleven slots, each with a position and a role in both phases. Players are assigned in Squad Planner. */
   PAGE.tactic = function (v) {
-    const baseline = squadDraft(plannerDefaults()).exportSetup().tactic;
-    let tactic = structuredClone(baseline);
-    const changed = () => JSON.stringify(tactic) !== JSON.stringify(baseline);
-    v.innerHTML = '<div class="page ndpg ndtactic-page">' +
-      ph('Tactic', 'Set each position and role in both phases. Squad Planner uses the same eleven players for both.') +
-      '<div class="ndtoolbar"><label class="ndtactic-name">Tactic name <input data-tactic-name type="text" maxlength="60"></label></div>' +
-      '<div class="ndpending" hidden><span role="status">Unsaved tactic changes</span><div><button type="button" data-commit>Commit</button>' +
-      '<button type="button" data-cancel>Cancel</button></div></div><div class="ndphase-boards"></div>' +
-      '<dialog class="ndcoverdialog" aria-labelledby="nd-tactic-title"><h2 id="nd-tactic-title"></h2><div class="nd-detail"></div>' +
-      '<form method="dialog"><button type="submit">Close</button></form></dialog></div>';
-    const board = v.querySelector('.ndphase-boards'), pending = v.querySelector('.ndpending');
-    const name = v.querySelector('[data-tactic-name]'), dialog = v.querySelector('dialog'), detail = dialog.querySelector('.nd-detail');
-    name.value = tactic.name;
-    function draw() {
+    const base = JSON.stringify(committedTactic);
+    let t = structuredClone(committedTactic);
+    v.innerHTML = '<div class="page sppg sptactic">' +
+      ph('Tactic', 'Positions and roles in and out of possession. Drag a player to move them; tap one to pick a role. Players are picked in <a href="#needs">Squad Planner</a>.') +
+      '<div class="sptools"><label class="spname">Tactic name <input data-name type="text" maxlength="60"></label></div>' +
+      '<div class="sppending" hidden><span>Unsaved tactic changes</span><button type="button" class="spbtn primary" data-commit>Commit</button>' +
+      '<button type="button" class="spbtn" data-cancel>Cancel</button></div><ul class="spchecks" hidden></ul>' +
+      '<div class="spbody spmorph"><aside class="spside"><span class="spphase" role="group" aria-label="Phase shown">' +
+      '<button type="button" data-show="ip" aria-pressed="true">In possession</button><button type="button" data-show="oop" aria-pressed="false">Out of possession</button></span>' +
+      '<div class="spshape"></div><ul class="spmoves"></ul><span class="splegend"><i></i>Moves between phases <i class="dot"></i>Role changes</span></aside>' +
+      '<div class="spboards"><div class="sppitch" aria-label="Tactic shape">' + pitchLines + '</div></div></div>' +
+      '<dialog class="spdialog" aria-labelledby="sp-tactic-title"><div class="spdlg"></div>' +
+      '<form method="dialog"><button type="submit" class="spbtn">Close</button></form></dialog></div>';
+    const boards = v.querySelector('.spboards'), pending = v.querySelector('.sppending'), checks = v.querySelector('.spchecks');
+    const name = v.querySelector('[data-name]'), dialog = v.querySelector('.spdialog'), dlg = dialog.querySelector('.spdlg');
+    name.value = t.name;
+    const changed = () => JSON.stringify(t) !== base;
+    function status(extra) {
+      const probs = tacticProblems(t).concat(extra || []);
       pending.hidden = !changed();
-      pending.querySelector('[role="status"]').textContent = 'Unsaved tactic changes';
-      board.innerHTML = Object.entries(phaseNames).map(([phase, label]) =>
-        '<section class="ndpitch-card"><header><h2>' + label + '</h2></header><div class="ndpitch" aria-label="' + label + ' shape">' +
-        pitchLines + tactic.slots.map((slot, i) => {
-          const p = slot[phase], r = CLUB.find(q => playerId(q) === tactic.starterIds[i]);
-          return '<div class="ndpitch-slot" style="' + pitchPoint(p.position) + '"><button type="button" class="ndpitch-player" data-phase="' +
-            phase + '" data-edit-slot="' + i + '" aria-label="Edit ' + label + ' ' + esc(POSITIONS[p.position][0]) + '">' +
-            '<span class="ndpitch-pos">' + p.position + '</span><strong>' + esc(p.role || 'Set role') + '</strong>' +
-            (r ? '<small>' + compactName(r, false) + '</small>' : '') + '</button></div>';
-        }).join('') + '</div></section>').join('');
+      checks.hidden = !probs.length || !changed();
+      checks.innerHTML = probs.map(p => '<li class="bad">' + esc(p) + '</li>').join('');
     }
-    board.addEventListener('click', e => {
-      const button = e.target.closest('[data-edit-slot]');
-      if (!button) return;
-      const phase = button.dataset.phase, i = +button.dataset.editSlot;
-      const p = tactic.slots[i][phase];
-      let position = p.position;
-      const options = Object.entries(POSITIONS).filter(([code]) => (code === 'GK') === (i === 0)).map(([code, [label]]) => [code, code + ' · ' + label]);
-      dialog.querySelector('h2').textContent = phaseNames[phase] + ' · ' + POSITIONS[position][0];
-      detail.innerHTML = dropdown({ k: 'tactic-position', label: 'Position', opts: options }) +
-        '<label>Role <input type="text" data-tactic-role maxlength="28" placeholder="e.g. DLP"></label>' +
-        '<button type="button" data-apply-slot>Apply to draft</button><p role="status"></p>';
-      const dd = detail.querySelector('.dd'), role = detail.querySelector('[data-tactic-role]');
-      role.value = p.role;
-      dropSet(dd, position);
-      dropBind(dd, value => { position = value; dropSet(dd, value); });
-      detail.querySelector('[data-apply-slot]').addEventListener('click', () => {
-        const occupied = tactic.slots.find((s, n) => n !== i && s[phase].position === position);
-        if (occupied) occupied[phase].position = p.position;
-        tactic.slots[i][phase] = { position, role: role.value.trim() };
-        dialog.close();
-        draw();
-        board.querySelector('[data-phase="' + phase + '"][data-edit-slot="' + i + '"]')?.focus({ preventScroll: true });
+    let show = 'ip';
+    const pitch = v.querySelector('.sppitch'), shapeEl = v.querySelector('.spshape'), movesEl = v.querySelector('.spmoves');
+    const shapeOf = phase => {
+      const rows = {};
+      t.slots.forEach(s => { const c = s[phase].position; if (c !== 'GK') rows[POSITIONS[c][3]] = (rows[POSITIONS[c][3]] || 0) + 1; });
+      return Object.keys(rows).map(Number).sort((a, b) => b - a).map(y => rows[y]).join('-');
+    };
+    const INK_DARK = { GK: 1, 'FB/WB': 1, 'CM/DM': 1 };
+    const spotStyle = code => pitchPoint(code) + ';--disc-ink:' + (INK_DARK[POSITIONS[code][1]] ? '#0f1b2d' : '#fff');
+    const roleLabel = (s, ph) => '<abbr>' + esc(s[ph].role || '?') + '</abbr><b>' + esc(roleName(s[ph].position, ph, s[ph].role) || s[ph].role || '?') + '</b>';
+    function place() {
+      const other = show === 'ip' ? 'oop' : 'ip';
+      t.slots.forEach((slot, n) => {
+        const el = pitch.querySelector('[data-slot="' + n + '"]'), p = slot[show];
+        el.parentElement.setAttribute('style', spotStyle(p.position));
+        el.parentElement.classList.toggle('rolechg', !slotMoves(slot) && slot.ip.role !== slot.oop.role);
+        el.dataset.phase = show;
+        el.setAttribute('aria-label', 'Edit ' + phaseNames[show] + ' ' + POSITIONS[p.position][0] + ', role ' + (p.role || 'not set'));
+        el.innerHTML = '<strong>' + esc(p.role || '?') + '</strong><span>' + p.position + '</span>';
+      });
+      pitch.querySelector('.spghosts').innerHTML = '<defs><marker id="sp-arrow" viewBox="0 0 6 6" refX="5" refY="3" markerUnits="userSpaceOnUse" markerWidth="3.5" markerHeight="3.5" orient="auto"><path d="M0 0L6 3L0 6z" fill="#d9a04a"/></marker></defs>' +
+        t.slots.filter(slotMoves).map(s => {
+        const [, , xo, yo] = POSITIONS[s[other].position];
+        const [fx, fy] = POSITIONS[s.oop.position].slice(2), [tx, ty] = POSITIONS[s.ip.position].slice(2);
+        const k = 0.28, sx = fx + (tx - fx) * k, sy = fy + (ty - fy) * k, ex = tx - (tx - fx) * k, ey = ty - (ty - fy) * k;
+        return '<line x1="' + sx + '" y1="' + sy + '" x2="' + ex + '" y2="' + ey + '" marker-end="url(#sp-arrow)"/><ellipse cx="' + xo + '" cy="' + yo + '" rx="4.6" ry="3"/>';
+      }).join('');
+      shapeEl.innerHTML = ['ip', 'oop'].map(ph => '<b class="' + (ph === show ? 'on' : '') + '">' + shapeOf(ph) + '</b>').join('<i>\u2192</i>');
+      const mini = (s, ph) => {
+        const o = ph === 'ip' ? 'oop' : 'ip', moved = slotMoves(s), rc = s.ip.role !== s.oop.role;
+        if (!moved && !rc) return '<span class="spmini same" title="Same in both phases">=</span>';
+        return '<span class="spmini" title="' + phaseNames[o] + ': ' + esc(roleName(s[o].position, o, s[o].role) || s[o].role || '?') + ' at ' + s[o].position + '"><i>' + (o === 'ip' ? 'In' : 'Out') + '</i>' +
+          (moved ? '<em class="spmpos">' + s[o].position + '</em>' : '') + (rc ? '<b class="spmrole">' + esc(s[o].role || '?') + '</b>' : '') + '</span>';
+      };
+      const html = '<li class="sphd">' + phaseNames[show] + '</li>' + t.slots.map((s, n) =>
+        '<li' + (slotMoves(s) || s.ip.role !== s.oop.role ? ' class="chg"' : '') + ' style="--i:' + n + '"><button type="button" data-slot="' + n + '" style="--position-color:' + grpColor(POSITIONS[s[show].position][1]) + '">' +
+        '<em class="sppos">' + s[show].position + '</em><span class="sptext"><span class="sprl"><b class="sprtile">' + roleLabel(s, show) + '</b>' + mini(s, show) + '</span>' +
+        '<small>' + esc(roleNote(s[show].position, show, s[show].role)) + '</small></span></button></li>').join('');
+      tacticListSwap(movesEl, html, movesEl._show && movesEl._show !== show);
+      movesEl._show = show;
+      v.querySelectorAll('.spphase [data-show]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.show === show)));
+    }
+    function draw() {
+      pitch.querySelectorAll('.spspot').forEach(e => e.remove());
+      if (!pitch.querySelector('.spghosts')) pitch.insertAdjacentHTML('beforeend', '<svg class="spghosts" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg>');
+      pitch.insertAdjacentHTML('beforeend', t.slots.map((slot, n) =>
+        '<div class="spspot' + (slotMoves(slot) ? ' moved' : '') + '"><button type="button" data-slot="' + n + '"></button></div>').join(''));
+      place();
+      status();
+    }
+    let noClick = false;
+    const after = n => { draw(); boards.querySelector('.spspot [data-slot="' + n + '"]')?.focus({ preventScroll: true }); };
+    bindTacticDrag(pitch, {
+      phase: () => show, slots: () => t.slots, redraw: draw,
+      suppressClick: () => { noClick = true; setTimeout(() => { noClick = false; }, 0); },
+      move: (n, code) => { moveTacticSlot(t.slots, n, show, code); after(n); }
+    });
+    v.querySelector('.spmorph').addEventListener('click', e => {
+      const b = e.target.closest('[data-slot]');
+      if (!b || noClick) return;
+      const phase = show, n = +b.dataset.slot;
+      tacticRoleMenu(dlg, {
+        phase, n, slot: t.slots[n],
+        onRole: role => { t.slots[n][phase].role = role; dialog.close(); after(n); },
+        onPosition: code => { moveTacticSlot(t.slots, n, phase, code); dialog.close(); after(n); }
       });
       dialog.showModal();
     });
-    name.addEventListener('input', () => { tactic.name = name.value; pending.hidden = !changed(); });
-    pending.querySelector('[data-cancel]').addEventListener('click', () => { tactic = structuredClone(baseline); name.value = tactic.name; draw(); });
+    v.querySelector('.spphase').addEventListener('click', e => {
+      const b = e.target.closest('[data-show]');
+      if (b && b.dataset.show !== show) { show = b.dataset.show; place(); }
+    });
+    name.addEventListener('input', () => { t.name = name.value; status(); });
+    pending.querySelector('[data-cancel]').addEventListener('click', () => { t = structuredClone(committedTactic); name.value = t.name; draw(); });
     pending.querySelector('[data-commit]').addEventListener('click', () => {
-      const label = tactic.name.trim();
-      if (!label) { pending.querySelector('[role="status"]').textContent = 'Enter a tactic name.'; name.focus(); return; }
-      tactic.name = label;
-      const next = { ...savedLineup, tactic, groups: { ...savedLineup.groups }, positions: { ...savedLineup.positions } };
-      for (const [i, id] of tactic.starterIds.entries()) {
-        const r = CLUB.find(q => playerId(q) === id);
-        if (!r) continue;
-        const position = tactic.slots[i].ip.position, group = positionGroup(position);
-        next.positions[id] = position;
-        if (group === (r.exportGroup || r.grp)) delete next.groups[id];
-        else next.groups[id] = group;
-      }
-      store.set(lineupKey, next);
-      if (JSON.stringify(store.get(lineupKey)) !== JSON.stringify(next)) {
-        pending.querySelector('[role="status"]').textContent = 'Your browser could not save the tactic.';
-        return;
-      }
+      t.name = t.name.trim();
+      if (tacticProblems(t).length) { status(); return; }
+      const next = { name: t.name, slots: t.slots };
+      store.set(tacticKey, next);
+      if (JSON.stringify(store.get(tacticKey)) !== JSON.stringify(next)) { status(['Your browser could not save the tactic.']); return; }
+      regroupPlan(t);
       location.reload();
     });
+    const body = v.querySelector('.spmorph');
+    new ResizeObserver(() => {
+      const r = body.getBoundingClientRect();
+      body.style.setProperty('--pw', Math.max(0, Math.min(r.width - Math.max(300, r.width * .42) - 32, r.height * 68 / 105)) + 'px');
+    }).observe(body);
     draw();
   };
+/* 57_squad_card.js: the Squad Planner player card. It describes the player only (never where they are placed), keeps one fixed shape,
+   and is the drag item. A cover copy (the player shown in a group other than their own) uses the same card with the cover style. */
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const garPctCache = new Map();
+  /* Raw GAR per 90 against every league player with enough minutes, not only the player's position group. */
+  const garPct = r => {
+    if (r.low || r.gar == null) return null;
+    if (!garPctCache.has(r)) garPctCache.set(r, pctRank(LEAGUE.filter(q => !q.low && q.gar != null), r, q => q.gar));
+    return garPctCache.get(r);
+  };
+  const cardExpiry = r => r.ct === 'Month To Month' ? 'Monthly' : r.exp ? MONTHS[+r.exp.slice(5, 7) - 1] + ' ' + r.exp.slice(0, 4) : '&ndash;';
+  const cardChip = (p, txt, cls, tip) => p == null ? '<b class="v few ' + cls + '" title="' + tip + '">few</b>' :
+    '<b class="v ' + cls + '" title="' + tip + '" style="background:' + qTier(p).bg + ';color:' + qTier(p).fg + '">' + txt + '</b>';
+  /* Player i as a card rated for group g. note and drop are placement facts: they go to the label and the drop target, not onto the card. */
+  function spChip(plan, i, g, note, drop) {
+    const r = CLUB[i], [sur, first] = playerDisplayName(r.name).split(', ');
+    const cover = (plan.tier(i) === 'xi' && plan.groupOf(i) !== g) || (plan.tier(i) !== 'xi' && homeGroup(r) !== g);
+    const gp = r.low ? null : pctAt(r, g), ga = garPct(r);
+    /* Best position first, then everywhere the game says the player can play. */
+    const pos = '<i class="b">' + esc(r.pos || '&ndash;') + '</i>' + (r.posall && r.posall !== r.pos ? '<i title="Can play ' + esc(r.posall) + '">' + esc(r.posall.replace(/ \(/g, '(').replace(/, /g, ' ')) + '</i>' : '');
+    const tag = r.ts === 'Listed' ? '<span class="tag" title="Transfer listed">TL</span>' : r.ls === 'Listed' ? '<span class="tag ll" title="Loan listed">LL</span>' : '';
+    const set = plan.flags ? plan.flags(i) : [], ending = r.ending && !set.includes('resigning');
+    return '<button type="button" class="spcard' + (cover ? ' cover' : '') + (plan.tier(i) === 'out' ? ' out' : '') + '" data-player="' + i + '" data-g="' + esc(g) + '"' +
+      (drop != null ? ' data-drop-slot="' + drop + '"' : '') + ' aria-label="' + esc(r.name + ', ' + note.replace(/<[^>]+>/g, '')) + '">' +
+      '<span class="nm"><b>' + esc(sur) + '</b>' + (first ? '<span>, ' + esc(first) + '</span>' : '') + '</span>' +
+      cardChip(gp, gp == null ? '' : Math.round(gp), 'gp', r.low ? 'Too few minutes for a reliable percentile' : 'Percentile in ' + esc(g)) +
+      cardChip(ga, r.gar == null ? '' : (r.gar >= 0 ? '+' : '&minus;') + Math.abs(r.gar).toFixed(2), 'gar', 'GAR per 90, coloured by percentile across the whole league') +
+      '<span class="l gpl">' + esc(g) + ' %</span><span class="l garl">GAR/90</span>' +
+      '<span class="pos' + ((r.posall || '').length > 16 ? ' long' : '') + '">' + pos + '</span>' +
+      '<span class="meta">' + (r.age == null ? '&ndash;' : r.age + ' yrs') + ' &middot; <span class="' + (r.low ? 'low' : '') + '">' + f0(r.min) + ' min</span></span>' +
+      '<span class="ct"><span class="' + (r.ol ? 'loan' : ending ? 'endc' : '') + '"' + (r.ol ? ' title="On loan from ' + esc(r.ol) + '"' : '') + '>' + (r.ol ? 'Loan' : cardExpiry(r)) + '</span>' + tag + set.map(kind => desigBadge(kind, i)).join('') + '</span></button>';
+  }
+  /* Small card for the pool and cover slots: surname, GAR per 90 (coloured as on the full card) and any status set by hand. */
+  function spMc(board, i, designated) {
+    const r = CLUB[i], ga = garPct(r), set = board.flags(i);
+    return '<button type="button" class="spmc' + (designated ? ' desig' : '') + (board.unavailable(i) ? ' out' : '') + '" data-player="' + i + '" aria-label="' + esc(r.name) + (designated ? ', designated backup' : '') + '"><b class="nm">' + esc(surnameOf(r.name)) + '</b><span class="mcv">' +
+      set.map(kind => desigBadge(kind, i)).join('') + cardChip(ga, r.gar == null ? '' : (r.gar >= 0 ? '+' : '&minus;') + Math.abs(r.gar).toFixed(2), 'gar', '') + '</span></button>';
+  }
+/* 57_squad_dnd.js: pointer drag and drop for the Squad Planner (mouse, pen and touch). Players ([data-player]) are dragged as their full
+   card; designations ([data-desig]) are dragged from the legend onto a player, or off a player to remove them. */
+  function bindSquadDrag(host, board, redraw, say) {
+    const zoneOf = el => {
+      const z = el && host.contains(el) ? el.closest('[data-zone]') : null;
+      if (!z) return null;
+      const line = z.closest('[data-pos]');
+      return { el: z, zone: z.dataset.zone, pos: line ? +line.dataset.pos : null, n: z.dataset.n == null ? null : +z.dataset.n };
+    };
+    /* The element of list under the pointer, or else the nearest one within reach, so a near miss still lands. */
+    const nearest = (list, x, y, reach) => {
+      let best = null, far = reach;
+      list.forEach(el => {
+        const r = el.getBoundingClientRect(), d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+        if (d < far || (d === 0 && !best)) { best = el; far = d; }
+      });
+      return best;
+    };
+    /* Drop targets are whole areas: a position block (its starter card means "start", everywhere else in it means "cover"), a bench slot, the pool. */
+    const targetAt = (x, y) => {
+      const el = nearest(host.querySelectorAll('.spfield [data-pos], [data-zone="bench"], .sppoolsec'), x, y, 32);
+      if (!el) return null;
+      if (!el.dataset.pos) return zoneOf(el);
+      const start = el.querySelector('[data-zone="start"]'), pos = +el.dataset.pos;
+      return nearest([start], x, y, 1) ? { el: start, zone: 'start', pos, n: null } : { el, zone: 'head', pos, n: null };
+    };
+    const playerAt = (x, y) => nearest(host.querySelectorAll('[data-player]'), x, y, 12);
+    /* The text size of the starter cards on screen, so a hovered or dragged card is exactly their size. */
+    const cardSize = () => getComputedStyle(host.querySelector('.spfield .spcard')).fontSize;
+    host.addEventListener('dragstart', e => e.preventDefault());
+    host.addEventListener('pointerdown', down => {
+      const badge = down.target.closest('[data-desig]'), el = badge || down.target.closest('[data-player]');
+      if (!el || down.button !== 0) return;
+      down.preventDefault();
+      const i = badge ? (badge.dataset.of == null ? null : +badge.dataset.of) : +el.dataset.player, from = zoneOf(el);
+      let ghost = null, over = null;
+      const mark = t => { if (over === t) return; over?.classList.remove('spover'); over = t; over?.classList.add('spover'); };
+      const move = e => {
+        if (e.pointerId !== down.pointerId) return;
+        if (!ghost) {
+          if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 5) return;
+          closeTip();
+          const box = document.createElement('div');
+          box.innerHTML = badge ? desigBadge(badge.dataset.desig) : spChip(board, i, homeGroup(CLUB[i]), '');
+          ghost = box.firstChild;
+          ghost.classList.add('spghost');
+          if (!badge) ghost.style.fontSize = cardSize();
+          ghost.removeAttribute('data-player');
+          host.append(ghost);
+          host.classList.add('spdragging');
+          if (!badge) el.classList.add('splifted');
+        }
+        ghost.style.left = e.clientX + 'px';
+        ghost.style.top = e.clientY + 'px';
+        mark(badge ? playerAt(e.clientX, e.clientY) : targetAt(e.clientX, e.clientY)?.el || null);
+      };
+      const end = e => {
+        if (e.pointerId !== down.pointerId) return;
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', end);
+        window.removeEventListener('pointercancel', end);
+        mark(null);
+        if (!ghost) return;
+        ghost.remove();
+        host.classList.remove('spdragging');
+        el.classList.remove('splifted');
+        if (e.type === 'pointercancel') return;
+        if (badge) {
+          const on = playerAt(e.clientX, e.clientY), j = on ? +on.dataset.player : null;
+          if (j != null && j === i) return;
+          board.setFlags([[i, badge.dataset.desig, false], [j, badge.dataset.desig, true]].filter(c => c[0] != null));
+          say('');
+        } else {
+          const to = targetAt(e.clientX, e.clientY);
+          if (!to) return;
+          say(board.move(i, from || { zone: 'pool' }, to, e.shiftKey));
+        }
+        redraw();
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
+    });
+    /* Hovering a mini card shows the full card. */
+    let tipped = false;
+    host.addEventListener('mousemove', e => {
+      const m = host.classList.contains('spdragging') ? null : e.target.closest('.spmc');
+      if (m) {
+        const line = m.closest('[data-pos]'), i = +m.dataset.player;
+        showTip(e, '<div class="spcardtip" style="--card:' + cardSize() + '">' + spChip(board, i, line ? slotGroup(board.tactic, +line.dataset.pos) : homeGroup(CLUB[i]), '') + '</div>');
+        tipped = true;
+      } else if (tipped) { hideTip(); tipped = false; }
+    });
+    host.addEventListener('mouseleave', () => { if (tipped) { hideTip(); tipped = false; } });
+  }
+/* 57_squad_header.js: the Squad Planner row header (two card rows tall). Name with a link to Targets; strength in the top right
+   corner with the gap to the league median under it; statuses one per line, as many as fit, then an ellipsis (hover lists all);
+   a table of starters and backups: percentile and GAR/90. The same header serves group rows and position rows. */
+  const hdChip = (v, txt, na) => v == null ? '<b class="c na">' + na + '</b>' : '<b class="c" style="background:' + qTier(v).bg + ';color:' + qTier(v).fg + '">' + txt + '</b>';
+  const g2 = v => v == null ? '&ndash;' : (v >= 0 ? '+' : '&minus;') + Math.abs(v).toFixed(2);
+  function statusTip(name, flags) {
+    return '<div class="sttip"><div class="h">' + esc(name) + '<span>' + flags.length + ' STATUS' + (flags.length > 1 ? 'ES' : '') + '</span></div><ol>' +
+      flags.map((f, n) => '<li><b>' + (n + 1) + '</b><span class="sv' + statusSev(f) + '">' + esc(f) + '</span></li>').join('') + '</ol></div>';
+  }
+  function rowHeaderHtml(plan, rep) {
+    const h = rowHeader(plan, rep), nm = rep.slot ? slotLabel(rep.slot) : rep.g, few = h.fewBack ? 'few' : '&ndash;';
+    const gapTier = Math.max(0, Math.min(99, 50 + h.gap * 4)), gt = qTier(gapTier), st = qTier(h.str);
+    const sign = h.gap > 0 ? '+' : h.gap < 0 ? '&minus;' : '&plusmn;';
+    const tip = '<b>' + esc(nm) + ' strength ' + h.str + '</b><br>Players weighted by expected minutes: starter 85%, first backup 12%, second 3%. An empty place counts as the league&rsquo;s worst. ' +
+      sign + Math.abs(h.gap) + ' against the median of the other clubs.';
+    return '<div class="sphd">' +
+      '<span class="nm">' + esc(nm) + '<a class="tg" href="#targets" title="Find targets">&#8981;</a></span>' +
+      '<span class="sbox" data-ctip="' + esc(tip) + '"><b class="S" style="background:' + st.bg + ';color:' + st.fg + '">' + h.str + '</b>' +
+      '<span class="gpc"><b style="background:' + gt.bg + ';color:' + gt.fg + '">' + sign + Math.abs(h.gap) + '</b><small>vs median</small></span></span>' +
+      '<span class="sttm"' + (h.flags.length ? ' data-ctip="' + esc(statusTip(nm, h.flags)) + '"' : '') + '>' +
+      h.flags.map(f => '<span class="sv' + statusSev(f) + '">' + esc(f) + '</span>').join('') + '<i class="more" hidden>&hellip;</i></span>' +
+      (rep.slot ? '<span class="rl">' + esc(rep.g) + ' &middot; ' + esc(slotRoles(rep.slot)) + '</span>' : '') +
+      '<span class="tl h1">%</span><span class="tl h2">GAR/90</span>' +
+      '<span class="tl st">' + (rep.slot ? 'Starter' : 'Starters') + '</span>' + hdChip(rep.startPct, rep.startPct == null ? '' : Math.round(rep.startPct), '&ndash;').replace('class="c', 'class="sc c') +
+      '<span class="x sg">' + g2(h.startGar) + '</span>' +
+      '<span class="tl bkl">Backups</span>' + hdChip(h.fewBack ? null : rep.backPct, rep.backPct == null ? '' : Math.round(rep.backPct), few).replace('class="c', 'class="bc c') +
+      '<span class="x bg">' + (h.backGar == null ? few : g2(h.backGar)) + '</span></div>';
+  }
+  /* Position header: the card's width and one card high, to sit on top of the player card. Name, first status and backups on the
+     left; gap and strength on the right. The starter's own figures are on the card below. */
+  function positionHeaderHtml(plan, rep) {
+    const h = rowHeader(plan, rep), nm = slotLabel(rep.slot), few = h.fewBack ? 'few' : '&ndash;';
+    const gt = qTier(Math.max(0, Math.min(99, 50 + h.gap * 4))), st = qTier(h.str), sign = h.gap > 0 ? '+' : h.gap < 0 ? '&minus;' : '&plusmn;';
+    const backs = h.fewBack || rep.backPct == null ? few : Math.round(rep.backPct) + ' &middot; ' + g2(h.backGar);
+    return '<div class="sphd bar">' +
+      '<span class="nm">' + esc(nm) + '<a class="tg" href="#targets" title="Find targets">&#8981;</a></span>' +
+      '<span class="bst"' + (h.flags.length ? ' data-ctip="' + esc(statusTip(nm, h.flags)) + '"' : '') + '>' +
+      (h.flags.length ? esc(h.flags[0]) + (h.flags.length > 1 ? ' <i>+' + (h.flags.length - 1) + '</i>' : '') : '') + '</span>' +
+      '<span class="bbk">Backups <b>' + backs + '</b></span>' +
+      '<span class="gpc"><b style="background:' + gt.bg + ';color:' + gt.fg + '">' + sign + Math.abs(h.gap) + '</b><small>vs median</small></span>' +
+      '<b class="S" style="background:' + st.bg + ';color:' + st.fg + '">' + h.str + '</b></div>';
+  }
+  /* One status per line beside the strength box, as many as fit above the table; an ellipsis line when some are left over. */
+  function fitStatus(root) {
+    root.querySelectorAll('.sphd .sttm').forEach(b => {
+      const hd = b.closest('.sphd'), box = hd.querySelector('.sbox'), more = b.querySelector('.more'), it = [...b.querySelectorAll(':scope>span')];
+      b.style.paddingRight = (box.getBoundingClientRect().width + 6) + 'px';
+      more.hidden = true; it.forEach(e => { e.hidden = false; });
+      if (!it.length) return;
+      const lim = Math.min(...[...hd.querySelectorAll('.h1,.rl')].map(e => e.getBoundingClientRect().top)) - 2;
+      const fits = () => it.concat(more).every(e => e.hidden || e.getBoundingClientRect().bottom <= lim);
+      if (fits()) return;
+      more.hidden = false;
+      for (let k = it.length - 1; k > 0; k--) { it[k].hidden = true; if (fits()) break; }
+    });
+  }
+/* 57_squad_views.js: Squad Planner rows: by position group (main) or by tactic position, a setting of the one planner page. Markup only; events live in the page. */
+  const spNeed = (text, n) => n == null ? '<span class="spcard need"><span class="nm">Need ' + text + '</span><small>no player</small></span>' :
+    '<button type="button" class="spcard need" data-need-slot="' + n + '" data-drop-slot="' + n + '"><span class="nm">Need ' + text + '</span><small>drag a player</small></button>';
+  const coverNote = (plan, i, g) => {
+    const codes = plan.cover(i).filter(p => positionGroup(p) === g);
+    return codes.length && homeGroup(CLUB[i]) !== g ? 'covers ' + codes.join(' ') : f0(CLUB[i].min) + ' min';
+  };
+  const spBlock = (label, count, tier, g, body) => '<div class="spblk"' + (tier ? ' data-drop-tier="' + tier + '" data-g="' + esc(g) + '"' : '') + '>' +
+    '<div class="spcap">' + label + (count == null ? '' : ' <span class="num">' + count + '</span>') + '</div><div class="spchips">' + (body || '<span class="spnone">&ndash;</span>') + '</div></div>';
+  const listingTags = r => (r.ts === 'Listed' ? ' &middot; <em>Transfer Listed</em>' : r.ls === 'Listed' ? ' &middot; <em>Loan Listed</em>' : '');
+
+  function needsRow(plan, rep) {
+    const g = rep.g;
+    const stepper = '<span class="spstep" title="How many backups this group should have"><span>Target</span><button type="button" data-target="' + esc(g) + '" data-d="-1" aria-label="Fewer ' + esc(g) + ' backups">&minus;</button>' +
+      '<b class="num">' + rep.target + '</b><button type="button" data-target="' + esc(g) + '" data-d="1" aria-label="More ' + esc(g) + ' backups">+</button></span>';
+    const starters = rep.slots.map(n => {
+      const i = plan.playerAt(n), slot = plan.tactic.slots[n];
+      return i == null ? spNeed(slotLabel(slot), n) : spChip(plan, i, g, slotLabel(slot) + ' &middot; ' + esc(slotRoles(slot)), n);
+    }).join('');
+    const short = rep.slot ? 0 : Math.max(0, rep.target - rep.backups.length);
+    const bench = rep.bench.map(i => spChip(plan, i, g, coverNote(plan, i, g))).join('') + Array.from({ length: short }, () => spNeed('Backup')).join('');
+    return '<div class="sprow" data-group="' + esc(g) + '">' + '<div class="spmain">' + rowHeaderHtml(plan, rep) +
+      spBlock('Starters', rep.starters.length + '/' + rep.slots.length, null, g, starters) + '</div>' +
+      '<div class="spsquad">' +
+      spBlock('Bench', rep.bench.length + (rep.slot ? '' : '</span>' + stepper + '<span>'), 'bench', g, bench) +
+      spBlock('Deep cover', rep.deep.length, 'deep', g, rep.deep.map(i => spChip(plan, i, g, coverNote(plan, i, g))).join('')) +
+      (rep.inXI.length ? spBlock('Starter cover', rep.inXI.length, null, g, rep.inXI.map(i => spChip(plan, i, g, 'in XI &middot; ' + slotLabel(plan.tactic.slots[plan.slotOf(i)]))).join('')) : '') +
+      spBlock('Others', rep.others.length, 'others', g, rep.others.map(i => spChip(plan, i, g, f0(CLUB[i].min) + ' min')).join('')) +
+      (rep.out.length ? spBlock('Unavailable', rep.out.length, 'out', g, rep.out.map(i => spChip(plan, i, g, 'unavailable')).join('')) : '') + '</div>' +
+      '<div class="sptop"><div class="spcap">Best in the league</div><div class="spchips">' + rep.top.map((r, q) => {
+        const t = qTier(posPct(r));
+        return '<span class="spchip lg" data-league="' + esc(g) + ':' + q + '"><b class="sprt" style="background:' + t.bg + ';color:' + t.fg + '">' + nthP(posPct(r)) + '</b>' +
+          '<span class="nm">' + esc(surnameOf(r.name)) + '</span><small>' + esc(r.team) + (r.wlo != null ? ' &middot; ' + kfmt(wageMid(r)) : '') + listingTags(r) + '</small></span>';
+      }).join('') + '</div></div></div>';
+  }
+
+  /* byPos: one row per tactic slot instead of per group; same row shape, columns and sort. */
+  function needsView(plan, reports, sort, byPos) {
+    const base = byPos ? plan.tactic.slots.map((_, n) => slotReport(plan, n, reports.find(r => r.g === slotGroup(plan.tactic, n)))) : reports;
+    const rows = base.slice().sort((a, b) => sort === 'need' ? (b.missing - a.missing) || (rowHeader(plan, a).str - rowHeader(plan, b).str) : (byPos ? a.n - b.n : GROUPS.indexOf(a.g) - GROUPS.indexOf(b.g)));
+    const how = esc(rampStrip() + '<br>' + '<b>Strength</b> weights players by expected minutes: per place the starter 85%, first backup 12%, second 3%; an empty place counts as the league&rsquo;s worst. The gap compares it with the median of the other clubs. Percentiles follow the draft.');
+    return '<div class="spneeds"><div class="sphead"><span class="sphow" data-ctip="' + how + '">' + 'Main &#9432;</span><span>Bench</span><span>Best in the league</span></div>' + rows.map(rep => needsRow(plan, rep)).join('') + '</div>';
+  }
+/* 57_tactic_input.js: Tactic page input. Drag a disc to a position (mouse or touch); tap a disc for the role menu. */
+  /* Move slot n to position code in one phase; a slot already there takes the old spot. In possession, an out-of-possession spot that matched follows along. */
+  function moveTacticSlot(slots, n, phase, code) {
+    const slot = slots[n], old = slot[phase].position;
+    if (old === code) return;
+    const swap = (ph, from, to) => {
+      const clash = slots.find((s, k) => k !== n && s[ph].position === to);
+      if (clash) clash[ph].position = from;
+      slot[ph].position = to;
+    };
+    if (phase === 'ip' && slot.oop.position === old) swap('oop', old, code);
+    swap(phase, old, code);
+    /* A role the new position does not offer falls back to the position's first role, as in the game. */
+    for (const s of slots) for (const ph of ['ip', 'oop'])
+      if (!roleAllowed(s[ph].position, ph, s[ph].role)) s[ph].role = rolesFor(s[ph].position, ph)[0][0];
+  }
+
+  function bindTacticDrag(pitch, ctx) {
+    let drag = null;
+    const targets = document.createElement('div');
+    targets.className = 'sptargets';
+    targets.hidden = true;
+    pitch.appendChild(targets);
+    const nearest = (x, y, gk) => {
+      let best = null, d = Infinity;
+      for (const [code, [, , px, py]] of Object.entries(POSITIONS)) {
+        if ((code === 'GK') !== gk) continue;
+        const dd = (px - x) ** 2 + ((py - y) * 105 / 68) ** 2;
+        if (dd < d) { d = dd; best = code; }
+      }
+      return best;
+    };
+    pitch.addEventListener('pointerdown', e => {
+      const b = e.target.closest('.spspot [data-slot]');
+      if (!b || e.button > 0) return;
+      drag = { b, n: +b.dataset.slot, id: e.pointerId, x0: e.clientX, y0: e.clientY, on: false, code: null };
+    });
+    pitch.addEventListener('pointermove', e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (!drag.on) {
+        if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 6) return;
+        drag.on = true;
+        drag.b.setPointerCapture(drag.id);
+        const phase = ctx.phase(), taken = new Set(ctx.slots().map(s => s[phase].position));
+        targets.innerHTML = Object.entries(POSITIONS).filter(([code]) => (code === 'GK') === (drag.n === 0)).map(([code, [, , x, y]]) =>
+          '<span data-code="' + code + '" class="' + (taken.has(code) ? 'taken' : '') + '" style="--x:' + x + '%;--y:' + y + '%">' + code + '</span>').join('');
+        targets.hidden = false;
+        drag.b.parentElement.classList.add('dragging');
+      }
+      const r = pitch.getBoundingClientRect();
+      const x = Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100)), y = Math.max(0, Math.min(100, (e.clientY - r.top) / r.height * 100));
+      drag.b.parentElement.style.setProperty('--x', x + '%');
+      drag.b.parentElement.style.setProperty('--y', y + '%');
+      drag.code = nearest(x, y, drag.n === 0);
+      targets.querySelectorAll('span').forEach(s => s.classList.toggle('near', s.dataset.code === drag.code));
+    });
+    const end = e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const d = drag;
+      drag = null;
+      if (!d.on) return;
+      targets.hidden = true;
+      d.b.parentElement.classList.remove('dragging');
+      ctx.suppressClick();
+      if (e.type === 'pointerup' && d.code) ctx.move(d.n, d.code);
+      else ctx.redraw();
+    };
+    pitch.addEventListener('pointerup', end);
+    pitch.addEventListener('pointercancel', end);
+  }
+
+  /* Role menu: the roles the game offers at this position in this phase, plus a position list for keyboards. */
+  function tacticRoleMenu(dlg, { phase, n, slot, onRole, onPosition }) {
+    const cur = slot[phase], [label] = POSITIONS[cur.position];
+    const opts = Object.entries(POSITIONS).filter(([code]) => (code === 'GK') === (n === 0)).map(([code, [l]]) => [code, code + ' \u00B7 ' + l]);
+    dlg.innerHTML = '<h2 id="sp-tactic-title">' + esc(cur.position + ' \u00B7 ' + label) + ' <small>' + phaseNames[phase] + '</small></h2>' +
+      '<h3>Role</h3><div class="sproles">' + rolesFor(cur.position, phase).map(([code, name]) =>
+        '<button type="button" class="' + (code === cur.role ? 'on' : '') + '" data-pick="' + code + '"><b>' + esc(name) + '</b><span>' + code + '</span></button>').join('') + '</div>' +
+      '<h3>Position</h3>' + dropdown({ k: 'tactic-position', label: 'Position', opts }) +
+      '<p class="hint">You can also drag the disc on the pitch. A slot already in that position swaps places.</p>';
+    dlg.querySelectorAll('[data-pick]').forEach(b => b.addEventListener('click', () => onRole(b.dataset.pick)));
+    const dd = dlg.querySelector('.dd');
+    dropSet(dd, cur.position);
+    dropBind(dd, value => onPosition(value));
+  }
+
+  /* tacticListSwap(list, html, animate): puts html into the Tactic change list. On a phase switch the mini pairs dip out and the main tiles fade,
+     then the new phase fades in and its mini pairs slide in from the left. A newer call cancels a swap still running. */
+  function tacticListSwap(list, html, animate) {
+    const token = list._swap = (list._swap || 0) + 1;
+    const main = '.sppos,.sprtile>*,.spmoves small', ease = 'cubic-bezier(.3,.7,.2,1)';
+    if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches || !list.querySelector('.spmini')) { list.innerHTML = html; return; }
+    const outs = [];
+    list.querySelectorAll('button[data-slot]').forEach((b, i) => {
+      const o = { duration: 140, delay: i * 25, fill: 'forwards' }, m = b.querySelector('.spmini');
+      if (m) outs.push(m.animate([{ opacity: getComputedStyle(m).opacity, transform: 'none' }, { opacity: 0, transform: 'translateY(6px)' }], o).finished);
+      b.querySelectorAll(main).forEach(e => outs.push(e.animate([{ opacity: 1 }, { opacity: 0 }], o).finished));
+    });
+    Promise.all(outs).catch(() => {}).then(() => {
+      if (list._swap !== token) return;
+      list.innerHTML = html;
+      list.querySelectorAll('button[data-slot]').forEach(b => {
+        b.querySelectorAll(main).forEach(e => e.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, fill: 'backwards' }));
+        const m = b.querySelector('.spmini');
+        if (m) m.animate([{ opacity: 0, transform: 'translateX(-14px)' }, { opacity: getComputedStyle(m).opacity, transform: 'none' }], { duration: 260, delay: 160, easing: ease, fill: 'backwards' });
+      });
+    });
+  }
 /* 58_page_trends_stats.js: Pages: Trends, Age and Development, Chart Builder, stat pages. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   PAGE.trends = function (v) {
       if (META.trends.points.length < 2) { v.innerHTML = '<div class="page k">' + ph('Trends', 'Needs at least two archived league matches', '') + '<div class="card"><p class="hint" style="padding:18px">There is no history to draw yet. After each league match, copy that match&rsquo;s club export into the save&rsquo;s archive folder as <b>archive/league_match&lt;N&gt;/</b> and rebuild: every archived match becomes one point on the lines.</p></div></div>'; return; }

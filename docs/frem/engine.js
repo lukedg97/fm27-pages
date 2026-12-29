@@ -1900,6 +1900,7 @@
   const desigBadge = (kind, of) => '<span class="spdes ' + kind + '" data-desig="' + kind + '"' + (of == null ? '' : ' data-of="' + of + '"') + ' title="' +
     DESIGNATIONS[kind][1] + (kind === 'injured' && of != null ? esc(injuryNote(CLUB[of])) : '') + '">' + DESIGNATIONS[kind][0] + '</span>';
   function squadBoard(startEmpty) {
+    const published = META.planner; // the save's default setup, used until the visitor changes something
     const plan = squadPlan(), tactic = plan.tactic, size = tactic.slots.length, key = LSK('squad-board');
     const idx = id => CLUB.findIndex(r => playerId(r) === id), id = i => playerId(CLUB[i]);
     const all = CLUB.map((_, i) => i);
@@ -1917,10 +1918,10 @@
       flags: Object.fromEntries(Object.entries(flags).map(([i, kind]) => [id(+i), kind])) });
     (function load() {
       const saved = store.get(key), places = parseInt(store.getStr(LSK('squad-bench-slots')), 10);
-      bench = Array(Number.isInteger(places) ? places : plan.benchSlots()).fill(null);
+      bench = Array(Number.isInteger(places) ? places : (!saved && published?.benchSlots) || plan.benchSlots()).fill(null);
       flags = {};
       clear();
-      if (saved) read(saved);
+      if (saved || published) read(saved || published);
       else if (!startEmpty) xi = xi.map((_, k) => plan.playerAt(k));
     })();
     /* Undo and redo last for the browser tab's session: each change keeps the state before it. */

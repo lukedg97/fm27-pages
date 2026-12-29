@@ -2434,13 +2434,13 @@
   PAGE.needs = function (v) {
     const board = squadBoard(META.club === 'Greenock Morton'); // for now Morton starts with everyone in the pool
     const item = (badge, name) => '<span class="splg">' + badge + name + '</span>';
-    const legend = '<span class="splegend"><span class="splgset" aria-label="Statuses from the export">' +
+    const legend = '<span class="spkey"><span class="splgset" aria-label="Statuses from the export">' +
       Object.entries(DATA_STATUSES).map(([k, [short, name]]) => item('<span class="spdes ' + k + '">' + short + '</span>', name)).join('') +
       '</span><span class="splgset drag" aria-label="Drag one of these onto a player, drag it off to remove">' +
       Object.keys(DESIGNATIONS).map(k => item(desigBadge(k), DESIGNATIONS[k][1])).join('') + '</span></span><span class="spmsg" role="status"></span>';
     v.innerHTML = '<div class="page sppg">' + ph('Squad Planner', '', legend + '<span class="sphdacts"><button type="button" class="spbtn" data-undo>Undo</button><button type="button" class="spbtn" data-redo>Redo</button><button type="button" class="spbtn" data-reset>Reset</button><button type="button" class="spbtn primary" data-commit>Commit</button><button type="button" class="spbtn" data-export>Export setup</button></span>') +
       '<div class="spsplit"><section class="spmainsec" aria-label="Main"><div class="sprows"><div class="spgcol"></div><div class="spfield"></div></div></section>' +
-      '<div class="spside"><section class="spbenchsec" aria-label="Bench"></section><section class="sppoolsec" data-zone="pool" aria-label="Pool"></section></div></div></div>';
+      '<div class="spcol"><section class="spbenchsec" aria-label="Bench"></section><section class="sppoolsec" data-zone="pool" aria-label="Pool"></section></div></div></div>';
     const page = v.querySelector('.sppg'), main = v.querySelector('.spmainsec'), rows = main.firstChild;
     const phoneMq = matchMedia('(max-width:900px), (max-width:1000px) and (max-height:500px) and (orientation:landscape)');
 
@@ -2516,7 +2516,7 @@
       fitStatus(rows);
     };
     /* Bench and pool: shrink their text (and so the column) until every slot and pool card is inside without scrolling. */
-    const side = v.querySelector('.spside');
+    const side = v.querySelector('.spcol');
     /* A short window puts the bench in two columns rather than shrinking its text out of reading size. */
     const fitSide = () => {
       side.style.fontSize = '';
@@ -2618,7 +2618,7 @@
         return '<span class="spmini" title="' + phaseNames[o] + ': ' + esc(roleName(s[o].position, o, s[o].role) || s[o].role || '?') + ' at ' + s[o].position + '"><i>' + (o === 'ip' ? 'In' : 'Out') + '</i>' +
           (moved ? '<em class="spmpos">' + s[o].position + '</em>' : '') + (rc ? '<b class="spmrole">' + esc(s[o].role || '?') + '</b>' : '') + '</span>';
       };
-      const html = '<li class="sphd">' + phaseNames[show] + '</li>' + t.slots.map((s, n) =>
+      const html = '<li class="spmhd">' + phaseNames[show] + '</li>' + t.slots.map((s, n) =>
         '<li' + (slotMoves(s) || s.ip.role !== s.oop.role ? ' class="chg"' : '') + ' style="--i:' + n + '"><button type="button" data-slot="' + n + '" style="--position-color:' + grpColor(POSITIONS[s[show].position][1]) + '">' +
         '<em class="sppos">' + s[show].position + '</em><span class="sptext"><span class="sprl"><b class="sprtile">' + roleLabel(s, show) + '</b>' + mini(s, show) + '</span>' +
         '<small>' + esc(roleNote(s[show].position, show, s[show].role)) + '</small></span></button></li>').join('');

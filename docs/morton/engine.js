@@ -147,7 +147,7 @@
   const fillCard = (cls, inner) => '<div class="card fill"><div class="' + cls + '">' + (inner || '') + '</div></div>';
   /* Legends: grpLegend() = the position colours; tierRamp() = the ramp strip of the five team tiers (the quality ramp strip is rampStrip(), in 32). */
   const grpLegend = () => legend(GROUPS.map(gn => [gn, grpColor(gn)]));
-  const tierRamp = () => '<div class="rampk"><span class="rl">Critical</span><div class="rb">' + ['Critical', 'Weak', 'Average', 'Good', 'Elite'].map(n => '<i style="background:' + TQ(n).bg + '" title="' + n + '"></i>').join('') + '</div><span class="rl">Elite</span></div>';
+  const tierRamp = () => '<div class="rampk"><span class="rl">Critical</span><div class="rb">' + ['Critical', 'Weak', 'Average', 'Good', 'Elite'].map(n => '<i style="background:' + TQ(n).bg + '" data-ctip="' + esc(tipBox({ title: n, sub: 'Club tier' })) + '"></i>').join('') + '</div><span class="rl">Elite</span></div>';
 /* 17_ui_axes.js: Components: chart axes. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope. Components: see ../AGENTS.md.) */
   /* axisX(g, axis, y, keepLine, pad): bottom axis at y (d3 axis already given its ticks); no tick marks; the domain line is removed unless keepLine (then class axl). axisY(g, axis, x): left axis at x, always with the axl line. */
   const axisX = (g, ax, y, keepLine, pad) => { const a = g.append('g').attr('class', 'ax').attr('transform', 'translate(0,' + y + ')').call(ax.tickSize(0).tickPadding(pad == null ? 8 : pad)); const d = a.select('.domain'); if (keepLine) d.attr('class', 'axl'); else d.remove(); return a; };
@@ -185,8 +185,8 @@
   const xiComponents = xs => Object.fromEntries(Object.entries(garFields).map(([k, field]) => [k, d3.sum(xs, r => r[field])]));
 
   /* Raw per-90 sums of each club's eleven (ours: the committed plan, others: highest-minute keeper and ten outfielders). Callers centre them. */
-  function lineupTeamRows(ourXI) {
-    const starters = ourXI && validXI(ourXI) ? ourXI : hasManualXI ? manualXI : automaticXI(CLUB.filter(availableForXI));
+  function lineupTeamRows() {
+    const starters = hasManualXI ? manualXI : automaticXI(CLUB.filter(availableForXI));
     return META.teams.map(t => {
       let xi = t.club ? xiComponents(starters) : t.xi;
       if (!xi) return null;
@@ -194,7 +194,7 @@
       const assumed = !t.club && xi.n === 10 && keeperGap(t) > 0, rep = META.repl.GK;
       if (assumed) xi = { n: 11, gs: xi.gs + rep.score, gc: xi.gc + rep.create, gp: xi.gp + rep.prevent, gg: xi.gg + rep.gk };
       return { team: t.team, club: t.club, assumed, n: t.club ? starters.length : xi.n, gs: xi.gs, gc: xi.gc, gp: xi.gp, gg: xi.gg,
-        lineup: t.club ? (ourXI ? 'Draft lineup' : hasManualXI ? 'Chosen lineup' : 'Highest-minute lineup') : 'Estimated lineup' };
+        lineup: t.club ? (hasManualXI ? 'Chosen lineup' : 'Highest-minute lineup') : 'Estimated lineup' };
     }).filter(Boolean);
   }
 
@@ -285,6 +285,8 @@
   const tierTd = (pc, txt, tt, cls) => { const c = cls === undefined ? '' : ' ' + cls; if (pc == null) return '<td class="sqn mute' + c + '">&ndash;</td>'; const t = qTier(pc); return '<td class="sqn fill' + c + '" data-tt="' + tt + '" style="background:' + t.bg + ';color:' + t.fg + '">' + txt + '</td>'; };
   /* tierTag(t, innerHtml, attrs): the small coloured tier tag (.qt) for a tier t (qTier/teamTier result); attrs is raw attribute text such as ' data-ctip="..."'. */
   const tierTag = (t, inner, attrs) => '<span class="qt" style="background:' + t.bg + ';color:' + t.fg + '"' + (attrs || '') + '>' + inner + '</span>';
+  /* mainBadge(tier, figure, attrs): the main tier badge (.badge, B2-4): the tier name in the tier colour with the figure in a well. attrs is raw attribute text. */
+  const mainBadge = (t, v, attrs) => '<span class="badge" style="--tier:' + t.bg + ';--tier-ink:' + t.fg + '"' + (attrs || '') + '>' + t.name + '<b>' + v + '</b></span>';
   /* tierLarge(o, note): the large percentile (.tier-large): one block in the tier colour, the tier name over a line such as the rank, the percentile in a well beside them.
      o = { t: tier, p: percentile, tip: optional tooltip html }; null draws a dash. */
   const tierLarge = (o, note) => o ? '<span class="tier-large" style="--tier:' + o.t.bg + ';--tier-ink:' + o.t.fg + '"' + (o.tip ? ' data-ctip="' + esc(o.tip) + '"' : '') + '><b>' + o.t.name + '</b>' +
@@ -323,15 +325,18 @@
       if (!tb.isConnected || key === seen) return; seen = key;
       tb.classList.remove('grown');
       if (getComputedStyle(tb).display !== 'table') return;
-      const inner = [...tb.tBodies[0].rows].map(r => { const c = r.cells[0], s = getComputedStyle(c); return r.getBoundingClientRect().height - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom) - 1; });
+      /* a group heading row (one cell across the table) does not set the size */
+      const inner = [...tb.tBodies].flatMap(b => [...b.rows]).filter(r => r.cells.length > 1).map(r => { const c = r.cells[0], s = getComputedStyle(c); return r.getBoundingClientRect().height - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom) - 1; });
       let h = Math.floor(Math.min(...inner, 49)), px = Math.min(20, Math.round(h * 0.4));
       if (px <= 13) return;
       tb.classList.add('grown');
       const fit = () => { tb.style.setProperty('--grow', px + 'px'); tb.style.setProperty('--grow-h', Math.min(h, Math.round(px * 2.45)) + 'px'); };
       /* a box that scrolls is meant to be taller than itself, so only its width can be run over; a cell's content must also fit its own column */
       const scrolls = /auto|scroll/.test(getComputedStyle(box).overflowY);
+      /* right justified text spills to the left, which scrollWidth does not see: measure the text itself */
+      const spills = c => { const r = document.createRange(); r.selectNodeContents(c); return r.getBoundingClientRect().width > c.clientWidth - 4; };
       const over = () => tb.offsetWidth > box.clientWidth + 1 || (!scrolls && box.scrollHeight > box.clientHeight + 1) ||
-        [...tb.querySelectorAll('td > :only-child')].some(c => { const s = getComputedStyle(c.parentElement); return c.offsetWidth > c.parentElement.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) + 1; });
+        [...tb.querySelectorAll('td > :only-child, td > .value.in-well')].some(c => { const s = getComputedStyle(c.parentElement); if (c.matches('.value.in-well') && spills(c)) return true;return c.offsetWidth >c.parentElement.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) + 1; });
       for (fit(); px > 13 && over(); fit()) px--;
       if (over()) tb.classList.remove('grown');
     };
@@ -409,7 +414,7 @@
   const vfmPct = r => { const w = vfm(r); if (w == null) return null; const o = VFMPOOL.slice(); if (LEAGUE.includes(r)) { const i = o.findIndex(x => Math.abs(x - w) < 1e-12); if (i >= 0) o.splice(i, 1); } return o.length ? 100 * (o.filter(x => x < w).length + 0.5 * o.filter(x => x === w).length) / o.length : 50; };
   const wageLine = r => r.wlo == null ? '&ndash;' : (r.whi !== r.wlo ? kfmt(r.wlo) + ' to ' + kfmt(r.whi) : kfmt(r.wlo));
   function wageTip(r) { const wp = vfmPct(r), wt = qTier(wp), gain = vfmGain(r), cost = vfmCost(r), v = vfm(r), dm = wageMid(r) - V_MW * 10000;
-    return tipBox(Object.assign(playerHead(r), { hero: v == null ? '' : tipHero(s2(v), { t: wt, p: wp }, 'of ' + VFMPOOL.length + ' players'), scale: v == null ? '' : tipBar(wp, wt), lead: 'Value for Money', table: true, rows: [{ n: 'Above Replacement per 90', v: s2(r.gar) },
+    return tipBox(Object.assign(playerHead(r), { hero: v == null ? '' : tipHero(s2(v), { t: wt, p: wp }, 'of ' + VFMPOOL.length + ' players'), scale: v == null ? '' : tipBar(wp, wt), lead: 'Value for Money', rows: [{ n: 'Above Replacement per 90', v: s2(r.gar) },
       { n: 'Wage a year' + (r.whi !== r.wlo ? ' (midpoint of ' + kfmt(r.wlo) + ' to ' + kfmt(r.whi) + ')' : ''), v: kfmt(wageMid(r)) }, { n: 'Contribution beyond the league average', v: s2(gain) },
       { n: 'Cost of the wage beyond the league average', v: s2(-cost) }] })) +
       '<div class="tn"><b>How it is calculated</b><br>1. Goals Above Replacement per 90 = weighted scoring, creating, preventing (or keeper) contribution, minus the replacement level of the player&#39;s position group. The league average for players with a wage is ' + s2(V_MG) + '.<br>' +
@@ -454,16 +459,7 @@
   const num = v => '<span class="num">' + v + '</span>';
   const last = n => n.split(' ').slice(-1)[0];
   /* saved choices are per club, so two saved sites opened from the same folder never share them */
-  const LSK = k => k + ':' + META.club;
-  function rowHtml(r) {
-    return tipBox(Object.assign(playerHead(r), { rows: [{ n: 'Contribution per 90', v: f2(r.total) }, { n: 'Scoring', v: s2(r.gs) }, { n: 'Creating', v: s2(r.gc) }, { n: 'Preventing', v: s2(r.gp) }].concat(r.gg ? [{ n: 'Keeper', v: s2(r.gg) }] : [],
-      [{ n: 'Above Replacement per 90', v: s2(r.gar), tot: true }, { n: 'Over the season', v: s2(r.cum) }], r.pct == null ? [] : [{ n: 'Percentile in ' + esc(r.grp), v: Math.round(r.pct) + ' (' + r.rank + ' of ' + r.ngroup + ')' }]) }));
-  }
-  /* Player tooltip as a bar breakdown that adds up to the bar in the list. Category key k: weighted value per 90 of each input, then the
-     group's replacement level taken off, ending on the category above replacement (the number on the list bar). No key: the categories
-     (each already above replacement), ending on the player's total above replacement. Bar colour = the percentile ramp, where the player
-     ranks among league players of the same position group on that line. */
-/* 23_ui_filters.js: Components: the filter bar under a page heading. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope. Components: see ../AGENTS.md.) */
+  const LSK = k => k + ':' + META.club;/* 23_ui_filters.js: Components: the filter bar under a page heading. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope. Components: see ../AGENTS.md.) */
   /* filterBar(st, filters, legendHtml): the controls that filter or sort a page. filters = [{ k, label, opts: [[value, text]...], multi, tip }]; the choice is kept in st[k].
      Wide: labelled button groups on one line with the legend at the end. Narrow (by the bar's own width): one dropdown per filter, side by side; a bar with three choices or fewer in all keeps its buttons.
      Works at the top of a page or in a card's filters slot; several bars may share one st.
@@ -479,7 +475,7 @@
   const filterBar = (st, filters, lgd) => {
     const id = 'fb' + (++fbN), few = d3.sum(filters, f => f.menu || f.phone ? 9 : f.opts.length) <= 3, first = filters.map(f => st[f.k]);
     const isOn = (f, val) => f.multi ? grpOn(st, val) : st[f.k] === val, dd = f => dropdown(f).replace('class="dd"', 'class="dd' + (f.menu ? ' always' : '') + (f.phone === 'up' ? ' up' : '') + '"');
-    const group = f => f.menu || f.phone ? '' : '<div class="ctl fb-b" role="group" aria-label="' + f.label + '"' + (f.tip ? ' title="' + f.tip + '"' : '') + '><span class="cl">' + f.label + '</span>' +
+    const group = f => f.menu || f.phone ? '' : '<div class="ctl fb-b" role="group" aria-label="' + f.label + '"' + (f.tip ? ' data-htip="' + esc(tipBox({ title: f.label, note: f.tip })) + '"' : '') + '><span class="cl">' + f.label + '</span>' +
       f.opts.map(q => '<button type="button" data-f="' + f.k + '" data-v="' + q[0] + '">' + q[1] + '</button>').join('') + '</div>';
     const head = filters.length > 3 || (filters.length === 3 && filters[0].phone) ? 2 : filters.length, more = filters.slice(head);
     const html = '<div class="fb' + (few ? ' fb-few' : '') + '" id="' + id + '"><div class="ctlrow">' + filters.slice(0, head).map(f => group(f) + dd(f)).join('') + more.map(group).join('') +
@@ -503,7 +499,10 @@
   };
 /* 24_chart_basics.js: Player bars, mount, svg, grid lines, legend, group colour. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   const nthP = v => { const n = Math.round(v); return n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'); };
-  function playerBars(r, k) {
+  /* playerBars(r, k, extra): a player's tooltip as a breakdown that adds up to the bar in the list, the total or one category k (its
+     inputs, less the group's replacement level). Bar colour = the player's percentile among league players of the group on that line.
+     extra is added to the muted line under the name. */
+  function playerBars(r, k, extra) {
     const pool = LEAGUE.filter(q => q.grp === r.grp), rp = META.repl[r.grp];
     const pc = f => pctRank(pool, r, q => q[f]);
     const CN = { gs: ['Scoring', 'score'], gc: ['Creating', 'create'], gp: ['Preventing', 'prevent'], gg: ['Keeper', 'gk'] };
@@ -520,11 +519,11 @@
     rows.forEach(x => { const t = x.p == null ? null : qTier(x.p); x.c = t ? t.bg : 'var(--dim)'; x.tag = t ? tipTag(t, x.p) : ''; });
     /* the total is the answer: it heads the tooltip, large, and the table holds its parts */
     const tot = rows.pop(), tt = qTier(tot.p), among = pool.length + ' ' + esc(r.grp);
-    return tipBox(Object.assign(playerHead(r), { hero: tipHero(s2(tot.d), { t: tt, p: tot.p }, (k ? 'above replacement &middot; ' : '') + 'of ' + among), scale: tipBar(tot.p, tt), lead: title, rows, table: true,
+    const head = playerHead(r);
+    if (extra) head.sub += ' &middot; ' + extra;
+    return tipBox(Object.assign(head, { hero: tipHero(s2(tot.d), { t: tt, p: tot.p }, (k ? 'above replacement &middot; ' : '') + 'of ' + among), scale: tipBar(tot.p, tt), lead: title, rows,
       note: note + ' Colours: where the player ranks among ' + pool.length + ' league ' + esc(r.grp) + ' players on that line (percentile ramp).' }));
-  }
-  function hover(sel) { sel.on('mousemove', (ev, d) => showTip(ev, rowHtml(d))).on('mouseleave', hideTip); }
-  function mount(el, draw) {
+  }  function mount(el, draw) {
     const run = () => { if (el.clientWidth > 60 && el.clientHeight > 60) draw(el); };
     run();
     /* the web font can change how text above wraps, and so the room a chart has: draw again once it is in */
@@ -546,10 +545,6 @@
   }
   function legend(items) {
     return '<div class="legend">' + items.map(i => '<span><i style="background:' + i[1] + '"></i>' + i[0] + '</span>').join('') + '</div>';
-  }
-  function compLegend(rows) {
-    const hasGk = rows.some(r => r.gg);
-    return legend(COMPS.filter(c => c[2] !== 'keeper' || hasGk).map(c => [c[1], T.palette[c[2]]]));
   }
   const jit = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return ((h >>> 0) % 1000) / 500 - 1; };
   const grpColor = g => T.cat[GROUPS.indexOf(g) % T.cat.length];
@@ -595,82 +590,22 @@
     setTimeout(() => { const e = view.querySelector(a.dataset.to); if (e) e.scrollIntoView({ block: 'start' }); }, 350); });
   /* tipHero(value, tier, aside): the answer of a tooltip, large: the figure and its percentile in one block (tier = { t, p }, see tierValue) with a few words such as the rank. */
   const tipHero = (value, tier, aside) => '<div class="tp-h">' + tierValue(tier, value, aside) + '</div>';
-  /* tipBox(o): the contents of a tooltip. o = { title, sub, hero, scale, lead, rows, max, note, table }: name, muted line, tipHero and tipBar html, heading of the rows, rows for tipRow, scale of the bars, small print.
-     tipRow(r, max): one line, r = { n: label, v: text shown, d: number drawn as a bar either side of zero (none = no bar), c: bar colour, t: tier text, tot: total line, left: bar starts at the left edge }. */
-  const tipRow = (r, max) => '<div class="pf tbr' + (r.tot ? ' tot' : '') + (r.d == null ? ' nob' : '') + '"><span>' + r.n + '</span>' +
-    (r.d == null ? '' : '<div class="trk">' + (r.left ? '' : '<u></u>') + '<i style="background:' + (r.c || 'var(--dim)') + ';' + (r.left ? 'left:0;width:' : r.d >= 0 ? 'left:50%;width:' : 'right:50%;width:') + (Math.min(1, Math.abs(r.d) / (r.max || max)) * (r.left ? 100 : 50)) + '%"></i></div>') +
-    '<span class="num">' + (r.v == null ? s2(r.d) : r.v) + '</span>' + (r.t != null ? '<em class="tt">' + r.t + '</em>' : '') + '</div>';
-  const tipRows = (rows, max) => { const m = max || Math.max(0.01, ...rows.map(r => Math.abs(r.d || 0))); return '<div class="tb">' + rows.map(r => tipRow(r, m)).join('') + '</div>'; };
-  /* the same rows as library parts: a .table, each bar the from-the-middle .value-bar in the colour r.c. tipBar(p, t): the long .value-bar at percentile p in tier t's colour. */
   /* tipTag(tier, p): a row's percentile as a tag, for r.tag */
   const tipTag = (t, p) => '<span class="value tag" style="--tier:' + t.bg + ';--tier-ink:' + t.fg + '">' + t.name + ' ' + nthP(p) + '</span>';
-  const tipTable = (rows, max) => { const m = max || Math.max(0.01, ...rows.map(r => Math.abs(r.d || 0))), bars = rows.some(r => r.d != null), tags = rows.some(r => r.tag);
-    return '<table class="table tipt' + (tags ? ' tags' : '') + '"><tbody>' + rows.map(r => '<tr' + (r.tot ? ' class="tot"' : '') + '><td>' + r.n + '</td>' + (bars ? '<td class="bar">' + (r.d == null ? '' :
-      '<span class="value-bar middle' + (r.d < 0 ? ' neg' : '') + '" style="--p:' + (50 + r.d / m * 50) + '%;--tier:' + (r.c || 'var(--dim)') + '"><i></i></span>') + '</td>' : '') + '<td>' + (v => !v || /[a-z]{2}/i.test(v) ? v : numWell(v))(String(r.v == null ? s2(r.d) : r.v)) + '</td>' + (tags ? '<td class="tg">' + (r.tag || '') + '</td>' : '') + '</tr>').join('') + '</tbody></table>'; };
+  /* The rows of a tooltip as a library .table. A row is { n: label, v: text shown, d: number drawn as a from-the-middle .value-bar (none = no bar),
+     c: bar colour, tag: tipTag, tot: total line }; it may bring its own bar (bar, library html) or scale (max). */
+  const tipTable = (rows, max) => { const m = max || Math.max(0.01, ...rows.map(r => Math.abs(r.d || 0))), bars = rows.some(r => r.d != null || r.bar), tags = rows.some(r => r.tag);
+    return '<table class="table tipt' + (tags ? ' tags' : '') + '"><tbody>' + rows.map(r => '<tr' + (r.tot ? ' class="tot"' : '') + '><td>' + r.n + '</td>' + (bars ? '<td class="bar">' + (r.bar ? r.bar : r.d == null ? '' :
+      '<span class="value-bar middle' + (r.d < 0 ? ' neg' : '') + '" style="--p:' + Math.max(0, Math.min(100, 50 + r.d / (r.max || m) * 50)) + '%;--tier:' + (r.c || 'var(--dim)') + '"><i></i></span>') + '</td>' : '') +'<td>' + (v => !v || /[a-z]{2}/i.test(v) ? v : numWell(v))(String(r.v == null ? s2(r.d) : r.v)) + '</td>' + (tags ? '<td class="tg">' + (r.tag || '') + '</td>' : '') + '</tr>').join('') + '</tbody></table>'; };
   const tipBar = (p, t) => '<span class="value-bar long thick" style="--p:' + Math.max(2, p).toFixed(1) + '%;--tier:' + t.bg + '"><i></i></span>';
+  /* tipBar(p, t): the long .value-bar at percentile p in tier t's colour.
+     tipBox(o): the contents of a tooltip. o = { title, sub, hero, scale, lead, rows, max, note }: name, muted line, tipHero and tipBar html,
+     heading of the rows, rows for tipTable, scale of the bars, small print. */
   const tipBox = o => '<div class="tp">' + (o.title ? '<div class="tp-t">' + o.title + '</div>' : '') + (o.sub ? '<div class="tp-s">' + o.sub + '</div>' : '') + (o.hero || '') + (o.scale || '') + (o.lead ? '<div class="tp-l">' + o.lead + '</div>' : '') +
-    (o.rows ? (o.table ? tipTable : tipRows)(o.rows, o.max) : '') + (o.note ? '<div class="tn">' + o.note + '</div>' : '') + '</div>';
+    (o.rows ? tipTable(o.rows, o.max) : '') + (o.note ? '<div class="tn">' + o.note + '</div>' : '') + '</div>';
   /* playerHead(r): the title and muted line every player tooltip starts with. */
   const playerHead = r => ({ title: esc(r.name), sub: esc(r.team) + ' &middot; ' + esc(r.pos) + ' &middot; ' + num(f0(r.min)) + ' min' + (r.low ? ' (low minutes)' : '') });
-/* 26_div_bars.js: Grouped horizontal bars with category splits. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
-  function divBars(el, rows, grouped, tf) {
-    /* in a snap card that shares a scrolling page (the breakdowns on a phone) a long list makes the card taller, so only the page scrolls; elsewhere the list scrolls inside its card */
-    const cd = el.closest('.ovb .cd-snap'), grow = !!cd && getComputedStyle(cd).scrollSnapAlign !== 'none'; if (grow) el.style.height = '';
-    const svg = svgIn(el), W = el.clientWidth, H = el.clientHeight;
-    /* narrow: short name labels, percentile as a coloured value, no captions */
-    const nw = W < 560 || H < 340, labW = nw ? (tf ? 122 : 128) : Math.max(250, Math.min(300, W * 0.26)), m = nw ? { t: 2, r: 56, b: 22, l: labW + 4 } : { t: tf ? 26 : 8, r: 70, b: 44, l: tf ? labW + 136 : labW };
-    const items = [];
-    if (grouped) {
-      GROUPS.forEach(g => {
-        const rs = rows.filter(r => r.grp === g).sort((a, b) => b.gar - a.gar);
-        if (rs.length) { items.push({ t: 'head', g, n: rs.length }); rs.forEach(r => items.push({ t: 'row', r })); }
-      });
-    } else rows.forEach(r => items.push({ t: 'row', r }));
-    const n = items.length, step = nw && !tf ? Math.max(17, Math.min(40, (H - m.t - m.b) / n)) : tf ? Math.max(nw ? 38 : 46, Math.min(66, (H - m.t - m.b) / n)) : Math.min(grouped ? 40 : 66, (H - m.t - m.b) / n);
-    el.style.overflowY = !grow && m.t + n * step + m.b > H + 1 ? 'auto' : ''; if (grow && m.t + n * step + m.b > H + 1) el.style.height = Math.ceil(m.t + n * step + m.b) + 'px';
-    if ((tf || nw) && m.t + n * step + m.b > H + 1) { const nh = m.t + n * step + m.b; svg.attr('viewBox', [0, 0, W, nh]).style('height', nh + 'px'); }
-    let lo = 0, hi = 0;
-    rows.forEach(r => { let p = 0, q = 0; COMPS.forEach(c => { const v = r[c[0]]; if (v >= 0) p += v; else q += v; }); hi = Math.max(hi, p); lo = Math.min(lo, q); });
-    const pad = (hi - lo) * 0.08 || 0.1;
-    const x = d3.scaleLinear().domain([lo - pad, hi + pad]).range([m.l, W - m.r]);
-    const g = svg.append('g');
-    if (tf && !nw) g.append('text').attr('class', 'sub').attr('x', labW + 69).attr('y', 12).attr('text-anchor', 'middle').text('POSITION PERCENTILE');
-    gridLines(g, x, 0, 0, m.t, m.t + n * step, true);
-    axisX(g, d3.axisBottom(x).ticks(W < 620 ? 3 : 6), m.t + n * step + (nw ? 0 : 4), false);
-    if (!nw) g.append('text').attr('class', 'axt').attr('x', W - m.r).attr('y', m.t + n * step + 42).attr('text-anchor', 'end').text('Goals Above Replacement per 90 (right is better)');
-    g.append('line').attr('class', 'zero').attr('x1', x(0)).attr('x2', x(0)).attr('y1', m.t).attr('y2', m.t + n * step);
-    items.forEach((it, i) => {
-      const y = m.t + i * step;
-      if (it.t === 'head') {
-        g.append('text').attr('class', 'head').attr('x', 0).attr('y', y + step * 0.68).style('font-size', nw ? '11px' : null).text(it.g + (nw ? '' : ' (' + it.n + ')'));
-        g.append('line').attr('class', 'headline').attr('x1', m.l - 4).attr('x2', W - m.r).attr('y1', y + step * 0.5).attr('y2', y + step * 0.5);
-        return;
-      }
-      const r = it.r, bh = step * T.barH, by = y + (step - bh) / 2;
-      const row = g.append('g').datum(r);
-      row.append('rect').attr('x', 0).attr('y', y).attr('width', W).attr('height', step).attr('fill', 'transparent');
-      { const lx = tf ? 0 : m.l - 10, an = tf ? 'start' : 'end', two = step >= (nw ? 34 : 28), nm = nw && r.name.length > 16 ? r.name[0] + '. ' + last(r.name) : r.name;
-        row.append('text').attr('class', 'lab').attr('x', lx).attr('y', y + step / 2 - (two ? 7 : 0)).attr('dy', '.35em').attr('text-anchor', an).style('font-weight', 700).style('font-size', nw ? (two ? '13px' : '12px') : two ? '15px' : null).text(nm + (r.low ? ' *' : '') + (two || nw ? '' : '  ' + f0(r.min) + ' min'));
-        if (two) row.append('text').attr('class', 'sub').attr('x', lx).attr('y', y + step / 2 + 10).attr('dy', '.35em').attr('text-anchor', an).style('font-size', '11.5px').style('font-weight', 700).style('fill', 'var(--mute)').text(nw ? (r.club ? r.pos + ' \u00b7 ' + f0(r.min) + ' min' : r.team) : r.pos + ' \u00b7 ' + r.team + ' \u00b7 ' + f0(r.min) + ' min'); }
-      let pos = 0, neg = 0;
-      COMPS.forEach(c => {
-        const v = r[c[0]]; if (!v) return;
-        const a = v >= 0 ? pos : neg + v, b = v >= 0 ? pos + v : neg;
-        row.append('rect').attr('class', 'bar').attr('x', x(a)).attr('y', by).attr('width', Math.max(0, x(b) - x(a))).attr('height', bh).attr('rx', 0).attr('fill', T.palette[c[2]]);
-        if (v >= 0) pos += v; else neg += v;
-      });
-      if (nw) { const t = r.pct == null ? null : qTier(r.pct), bh2 = Math.min(22, step - 3); row.append('rect').attr('x', W - 52).attr('y', y + (step - bh2) / 2).attr('width', 52).attr('height', bh2).attr('fill', t ? t.bg : 'none');
-        row.append('text').attr('class', 'cellv').attr('x', W - 7).attr('y', y + step / 2).attr('dy', '.35em').attr('text-anchor', 'end').attr('fill', t ? t.fg : 'var(--ink)').style('font-size', '12px').text(s2(r.gar)); }
-      else row.append('text').attr('class', 'val').attr('x', x(Math.max(pos, 0)) + 8).attr('y', y + step / 2).attr('dy', '.35em').text(s2(r.gar));
-      if (tf && !nw && r.pct != null) { const t = qTier(r.pct), cx = labW + 4, lbl = nthP(r.pct) + ' in ' + r.grp;
-        row.append('rect').attr('x', cx).attr('y', y + step / 2 - 10).attr('width', 130).attr('height', 20).attr('fill', t.bg);
-        row.append('text').attr('class', 'cellv').attr('x', cx + 65).attr('y', y + step / 2).attr('dy', '.35em').attr('text-anchor', 'middle').attr('fill', t.fg).style('font-size', '11.5px').text(lbl); }
-      const bars = nw ? row : row.selectAll('.bar'); (tf ? bars.on('mousemove', ev => showTip(ev, tf(r))).on('mouseleave', hideTip) : bars.on('mousemove', ev => showTip(ev, rowHtml(r))).on('mouseleave', hideTip));
-    });
-    svg.attr('aria-label', 'Goals Above Replacement per 90 by player, split by component');
-  }
-
-  /* Percentile grid for club players. Colour: quality ramp, high percentile = good end. Totals and minutes carry no good/bad meaning, so no fill. */
+/* 26_tier_notes.js: What the percentile ramp is. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   /* PERCENTILE RAMP (percentile tiers; build_tier_colours.py, set M2). The top seven tiers are the in-game attribute colours; four new bottom tiers
      (Lacking, Weak, Failing, Critical) run Material blue-greys, then Red 900 and Red A700, clear of Elite gold. Five percentile points per attribute value:
      a percentile at or above `floor` takes the tier. */
@@ -693,6 +628,41 @@
   }
   /* numTd(html): a plain number cell for it. */
   const numTd = h => '<td class="sqn nr">' + (h == null ? '&ndash;' : h) + '</td>';
+/* 28_ui_list.js: Components: the library list table. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope. Components: see ../AGENTS.md.) */
+  /* tierBadge(p, text, attrs): the mini tier badge (MN-1): a figure on the colour of percentile p. text defaults to the percentile; attrs is raw attribute text. A dash when p is null. */
+  const tierBadge = (p, text, attrs) => { if (p == null) return '&ndash;'; const t = qTier(p); return '<span class="value in-well tiered" style="--tier:' + t.bg + ';--tier-ink:' + t.fg + '"' + (attrs || '') + '>' + (text == null ? Math.round(p) : text) + '</span>'; };
+  /* twoWord(long, short): a heading that shortens when the list is narrow */
+  const twoWord = (l, s) => '<span class="lg">' + l + '</span><span class="sm">' + s + '</span>';
+  /* Percentile grids (table.table.pgt): gridCell(t, text, key, cls) is one cell, the mini tier badge in tier t filling it; t null draws a dash. key = data-tt. */
+  const gridCell = (t, text, key, cls) => '<td class="' + (cls || '') + '">' + (t ? '<span class="value in-well tiered" data-tt="' + key + '" style="--tier:' + t.bg + ';--tier-ink:' + t.fg + '">' + text + '</span>' : '<span class="nil">&ndash;</span>') + '</td>';
+  /* a grid's heading pill; on = the column the grid is sorted by, asc = lowest first */
+  const gridKey = (k, label, key, dir) => '<button type="button" class="k' + (k === key ? ' on' + (dir > 0 ? ' asc' : '') : '') + '" data-k="' + k + '">' + label + '</button>';
+  /* listTable(host, o):a library .table of names and figures whose headings stay above a scrolling list; heading pills sort it.
+     o = { rows, name(r) => [text, small text], head: name heading (default 'Player'), cols: [{ k, head: [long, short], cell(r) => html, value(r) => number or text (none = not sortable), first: 1 or -1, w: px, n: px when narrow, cls }],
+     key, dir (the sort, 'name' or a column's k), onSort(key, dir), mine(r), slim: list width under which the narrow widths apply (520), empty }. The host takes the class ptw and shares its height; each tr carries data-i, its place in o.rows. */
+  function listTable(host, o) {
+    const az = o.rows.map(r => o.name(r)[0]).sort((a, b) => a.localeCompare(b));
+    /* a text column sorts by the place of its value among the values */
+    const places = o.cols.map(c => { const v = c.value ? o.rows.map(c.value).filter(x => typeof x === 'string') : [];return v.length ? [...new Set(v)].sort((a, b) => a.localeCompare(b)) : null; });
+    const data = (r, c, j) => { const x = c.value ? c.value(r) : null;return x == null ? '' : ' data-' + c.k + '="' + (places[j] ? places[j].indexOf(x) : x) + '"'; };
+    /* a narrow list takes each column's narrow width (n), so the names keep their room */
+    const slim = () => host.clientWidth < (o.slim || 520), nar = slim();
+    const cols = '<colgroup><col>' + o.cols.map(c => '<col style="width:' + ((nar && c.n) || c.w || 72) + 'px">').join('') + '</colgroup>';
+    let key = o.key, dir = o.dir;
+    const tr = (r, i) => { const n = o.name(r); return '<tr data-i="' + i + '" data-name="' + az.indexOf(n[0]) + '"' + o.cols.map((c, j) => data(r, c, j)).join('') + (o.mine && o.mine(r) ? ' class="mine"' : '') + '><td class="nm"><b>' + n[0] + '</b>' + (n[1] ? '<small>' + n[1] + '</small>' : '') + '</td>' +
+      o.cols.map(c => '<td class="' + (c.cls || 'raw') + '">' + c.cell(r) + '</td>').join('') + '</tr>'; };
+    const th = c => '<th class="' + (c.cls || 'raw') + '">' + (c.value ? sortKey(c.k, twoWord(c.head[0], c.head[1] || c.head[0]), c.first || -1) : twoWord(c.head[0], c.head[1] || c.head[0])) + '</th>';
+    host.classList.add('ptw', 'ltw');
+    host.innerHTML = '<table class="table ptb">' + cols + '<thead><tr><th class="nm">' + sortKey('name', o.head || 'Player', 1) + '</th>' + o.cols.map(th).join('') + '</tr></thead></table>' +
+      '<div class="plist sc">' + '<table class="table ptb">' + cols + '<tbody>' + (o.rows.length ? o.rows.map(tr).join('') : '<tr><td class="nm" colspan="' + (o.cols.length + 1) + '">' + (o.empty || 'Nothing matches.') + '</td></tr>') + '</tbody></table></div>';
+    const head = host.firstElementChild, list = host.lastElementChild, body = list.firstElementChild;
+    tableSort({ tHead: head.tHead, tBodies: body.tBodies, querySelectorAll: q => head.querySelectorAll(q) }, o.key, o.dir, (k, d) => { key = k; dir = d; if (o.onSort) o.onSort(k, d); });
+    list.addEventListener('scroll', () => list.style.setProperty('--top', Math.min(14, list.scrollTop) + 'px'), { passive: true });
+    const first = !host._lt;
+    host._nar = nar; host._lt = () => listTable(host, Object.assign({}, o, { key, dir }));
+    if (first) mount(host, () => { if (slim() !== host._nar) host._lt(); });
+    return body;
+  }
 /* 30_quality_tiers.js: Percentile ramp, club tiers on a bell curve, tier text and curve. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   const QUALITY = [
     { floor: 95, name: 'Elite',       bg: 'rgb(255,193,7)',    fg: 'rgb(17,21,26)' },
@@ -728,7 +698,7 @@
   function tierTip(x, vals, rank, unit, who, what) {
     const n = vals.length, med = d3.median(vals), z = teamZ(x, vals), p = teamPct(x, vals), t = teamTier(p);
     return tipBox({ title: esc(who || META.club), sub: [what, unit].filter(Boolean).join(', '), hero: tipHero(s2(x), { t, p }, nthP(rank) + ' of ' + n + ' clubs'),
-      scale: tipBar(p, t), table: true, rows: [{ n: 'Middle club', v: s2(med) }, { n: 'Difference', v: s2(+x.toFixed(2) - +med.toFixed(2)) }, { n: 'Difference in spreads (z)', v: s2(z) }],
+      scale: tipBar(p, t), rows: [{ n: 'Middle club', v: s2(med) }, { n: 'Difference', v: s2(+x.toFixed(2) - +med.toFixed(2)) }, { n: 'Difference in spreads (z)', v: s2(z) }],
       note: 'The tier comes from a bell curve fitted to the ' + n + ' clubs, so gaps count and not just rank. ' + tipLink('How club tiers work', 'teams', '.tiers') });
   }
   const tierChip = n => { const t = TQ(n); return '<span class="value tag" style="--tier:' + t.bg + ';--tier-ink:' + t.fg + '">' + n + '</span>'; };
@@ -793,7 +763,7 @@
       g.append('text').attr('class', 'ptl').attr('x', best.bb.x + 3).attr('y', best.bb.y + h / 2).attr('dy', '.35em').attr('paint-order', 'stroke').attr('stroke', 'var(--panel)').attr('stroke-width', 3).attr('stroke-linejoin', 'round').style('pointer-events', 'none').text(d.text);
     });
   }
-  const rampStrip = () => '<div class="rampk"><span class="rl">Critical</span><div class="rb">' + QUALITY.slice().reverse().map((t, k) => '<i style="background:' + (t.bg || 'var(--dim)') + '" title="' + t.name + ' (' + qBand(QUALITY.length - 1 - k) + ' percentile)"></i>').join('') + '</div><span class="rl">Elite</span></div>';
+  const rampStrip = () => '<div class="rampk"><span class="rl">Critical</span><div class="rb">' + QUALITY.slice().reverse().map((t, k) => '<i style="background:' + (t.bg || 'var(--dim)') + '" data-ctip="' + esc(tipBox({ title: t.name, sub: qBand(QUALITY.length - 1 - k) + ' percentile' })) + '"></i>').join('') + '</div><span class="rl">Elite</span></div>';
   const AXN = { gs: 'Scoring', gc: 'Creating', gp: 'Preventing' }, AXV = { gs: 'scores', gc: 'creates', gp: 'prevents' };
   /* Linear or symmetric-log scale (linear near zero, compressed further out) with nice ends, and ticks that suit the symmetric one. */
   const mkScale = (lo, hi, sym, range, c) => (sym ? d3.scaleSymlog().constant(c || 0.1) : d3.scaleLinear()).domain([lo, hi]).nice().range(range);
@@ -916,72 +886,66 @@
 
   /* Player profiles: percentile on each input of the formula for each club player, bars coloured with the percentile ramp. */
   const INPUTS = [['score', 'Goals'], ['xa', 'Expected assists'], ['pr', 'Progressive passes'], ['drb', 'Dribbles'], ['pl', 'Possession lost'], ['pw', 'Possessions won'],
-/* 36_inputs_profile.js: Input lists and the player profile card. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
+/* 36_inputs_profile.js: Input lists and the player profile card. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope. Components: see ../AGENTS.md.) */
                   ['tck', 'Tackles'], ['hw', 'Headers won'], ['clr', 'Clearances'], ['blk', 'Shots blocked'], ['hl', 'Headers lost']];
   const GK_INPUTS = [['xgp', 'Expected goals prevented']];
+  /* figTip(r, o): the tooltip of one figure of one player: the value large with its percentile and tier, then the league rows. o = { lead, value, pct, pool (count), rows, note } */
+  const figTip = (r, o) => { const t = o.pct == null ? null : qTier(o.pct);
+    return tipBox(Object.assign(playerHead(r), { hero: t ? tipHero(o.value, { t, p: o.pct }, 'of ' + o.pool + ' ' + esc(r.grp)) : '', scale: t ? tipBar(o.pct, t) : '', lead: o.lead, rows: o.rows, note: o.note })); };
   /* One input of the formula for one player: the value per 90, the league median and best for the position group, and the tier. */
   const INLAB = {}; INPUTS.concat(GK_INPUTS).forEach(q => { INLAB[q[0]] = q[1]; });
   function inputTip(r, k) {
-    const pool = LEAGUE.filter(q => q.grp === r.grp && q.inp && q.inp[k] != null).map(q => q.inp[k]).sort((a, b) => a - b), pc = r.ip[k], t = qTier(pc);
+    const pool = LEAGUE.filter(q => q.grp === r.grp && q.inp && q.inp[k] != null).map(q => q.inp[k]).sort((a, b) => a - b);
     const md = pool.length ? (pool.length % 2 ? pool[(pool.length - 1) / 2] : (pool[pool.length / 2 - 1] + pool[pool.length / 2]) / 2) : null;
-    return tipBox(Object.assign(playerHead(r), { lead: INLAB[k] + ' per 90 minutes', rows: [{ n: 'This player', v: f2(r.inp[k]) }, { n: 'League ' + esc(r.grp) + ' median', v: md == null ? '&ndash;' : f2(md) },
-      { n: 'League ' + esc(r.grp) + ' best', v: pool.length ? f2(pool[pool.length - 1]) : '&ndash;' }],
-      note: '<b>' + t.name + '</b>, ' + nthP(pc) + ' percentile among ' + pool.length + ' league ' + esc(r.grp) + ' players with ' + f0(META.min_minutes) + '+ minutes.' }));
+    return figTip(r, { lead: INLAB[k] + ' per 90 minutes', value: f2(r.inp[k]), pct: r.ip[k], pool: pool.length,
+      rows: [{ n: 'League ' + esc(r.grp) + ' median', v: md == null ? '&ndash;' : f2(md) }, { n: 'League ' + esc(r.grp) + ' best', v: pool.length ? f2(pool[pool.length - 1]) : '&ndash;' }],
+      note: 'League players with ' + f0(META.min_minutes) + '+ minutes.' });
   }
-  /* Player profile card: title card with the overall percentile chip, then each category's inputs as percentile bars (tick = 50th), the per 90 value in grey. */
+  /* Player profile figures: a library table, one block per category. Each row is a long percentile bar (marker = 50th), the percentile and the per 90 value. The page's title card already names the player. */
   function profileCard(r, mode) {
     const all = mode === 'all';
     const BL = all ? arSets(r).map(b => ({ n: b[0], ins: b[1] })) : r.grp === 'GK' ? [{ id: 'gg', n: 'Keeper', ins: GK_INPUTS }] : [{ id: 'gs', n: 'Scoring', ins: INPUTS.slice(0, 1) }, { id: 'gc', n: 'Creating', ins: INPUTS.slice(1, 5) }, { id: 'gp', n: 'Preventing', ins: INPUTS.slice(5) }];
-    const nw = innerWidth < 600, W = nw ? 332 : 430, lw = nw ? 126 : 150, bw = nw ? 122 : 170, rh = nw ? 22 : 21, hh = 24, rows = []; let y = 0;
-    BL.forEach(b => { rows.push({ t: 'h', b, y }); y += hh; b.ins.forEach(it => { rows.push({ t: 'r', it, y }); y += rh; }); y += 6; });
-    const H = y, pt = qTier(r.pct == null ? 50 : r.pct), card = d3.create('div').attr('class', 'pcard');
-    card.append('div').attr('class', 'ph2').html('<span class="pt"><b>' + esc(r.name) + (r.low ? ' *' : '') + '</b><small>' + esc(r.pos) + ' &middot; ' + esc(r.team) + ' &middot; ' + f0(r.min) + ' min</small></span>' +
-      '<span class="pcc" style="background:' + pt.bg + ';color:' + pt.fg + '" title="' + pt.name + '">' + nthP(r.pct == null ? 50 : r.pct) + ' <small>in ' + esc(r.grp) + '</small></span>');
-    const svg = card.append('svg').attr('viewBox', [0, 0, W, H]).attr('width', '100%').attr('role', 'img').style('margin-top', '10px');
-    rows.forEach(q => {
-      if (q.t === 'h' && all) { svg.append('text').attr('class', 'sub').attr('x', 0).attr('y', q.y + 15).style('letter-spacing', '.08em').text(q.b.n.toUpperCase()); return; }
-      if (q.t === 'h') {
-        const cp = grpPct(r, q.b.id), ct = qTier(cp);
-        svg.append('text').attr('class', 'sub').attr('x', 0).attr('y', q.y + 15).style('letter-spacing', '.08em').text(q.b.n.toUpperCase());
-        svg.append('rect').attr('x', lw).attr('y', q.y + 3).attr('width', 64).attr('height', 17).attr('fill', ct.bg);
-        svg.append('text').attr('class', 'cellv').attr('x', lw + 32).attr('y', q.y + 12).attr('dy', '.35em').attr('text-anchor', 'middle').attr('fill', ct.fg).style('font-size', '11.5px').text(nthP(cp));
-        return;
-      }
-      const k = q.it[0], a = all ? arStat(r, k) : null, p = all ? a.pct : r.ip && r.ip[k] != null ? r.ip[k] : null, t = p == null ? null : qTier(p), yy = q.y;
-      svg.append('text').attr('class', 'lab').attr('x', lw - 8).attr('y', yy + rh / 2).attr('dy', '.35em').attr('text-anchor', 'end').style('font-size', '12px').text(q.it[1]);
-      svg.append('rect').attr('x', lw).attr('y', yy + 3).attr('width', bw).attr('height', rh - 6).attr('fill', 'var(--dim)').attr('opacity', 0.12);
-      if (p != null) svg.append('rect').attr('x', lw).attr('y', yy + 3).attr('width', bw * p / 100).attr('height', rh - 6).attr('fill', t.bg || 'var(--dim)').attr('stroke', 'rgba(127,127,127,.55)').attr('stroke-width', 0.6);
-      svg.append('line').attr('class', 'zero').attr('x1', lw + bw / 2).attr('x2', lw + bw / 2).attr('y1', yy + 1).attr('y2', yy + rh - 1);
-      svg.append('text').attr('class', 'cellv').attr('x', lw + bw + 34).attr('y', yy + rh / 2).attr('dy', '.35em').attr('text-anchor', 'end').attr('fill', 'var(--ink)').text(p == null ? '\u2013' : Math.round(p));
-      svg.append('text').attr('class', 'cellv').attr('x', W - 2).attr('y', yy + rh / 2).attr('dy', '.35em').attr('text-anchor', 'end').attr('fill', 'var(--mute)').text(all ? a.txt : r.inp && r.inp[k] != null ? f2(r.inp[k]) : '');
-      if (p != null) svg.append('rect').attr('x', lw).attr('y', yy).attr('width', bw).attr('height', rh).attr('fill', 'transparent').on('mousemove', ev => showTip(ev, all ? arTip(r, k, q.it[1]) : inputTip(r, k))).on('mouseleave', hideTip);
-    });
+    const rows = [];
+    const row = (it) => {
+      const k = it[0], a = all ? arStat(r, k) : null, p = all ? a.pct : r.ip && r.ip[k] != null ? r.ip[k] : null, v = all ? a.v : r.inp ? r.inp[k] : null;
+      /* two decimals down the whole column; only the percentages keep their own form */
+      const raw = v == null ? '&ndash;' : all && /%$/.test(a.txt) ? a.txt : f2(v);
+      return '<tr' + (p == null ? '' : ' data-i="' + (rows.push([k, it[1]]) - 1) + '"') + '><td>' + it[1] + '</td>' +
+        '<td class="pfb"><span class="value-bar long thick marked" style="--p:' + (p == null ? 0 : Math.max(2, p)).toFixed(1) + '%;--m:50%;--tier:' + (p == null ? 'transparent' : qTier(p).bg) + '"><i></i></span></td>' +
+        '<td>' + tierBadge(p) + '</td><td>' + numWell(raw) + '</td></tr>';
+    };
+    const body = BL.map(b => { const cp = all ? null : grpPct(r, b.id);
+      return '<tr class="pfg"><td colspan="2">' + b.n + '</td><td>' + (all ? '' : tierBadge(cp, null, ' data-ctip="' + esc(qTier(cp).name) + '"')) + '</td><td></td></tr>' + b.ins.map(row).join(''); }).join('');
     const ap = r.grp === 'GK' ? [] : (all ? [].concat(...AROUND.map(b => b[1])).map(i => [i[1], arStat(r, i[0]).pct]).filter(i => i[1] != null) : INPUTS.filter(i => r.ip && r.ip[i[0]] != null).map(i => [i[1], r.ip[i[0]]])).sort((a, b) => b[1] - a[1]);
-    if (ap.length > 1) card.append('div').attr('class', 'ft').html('Best: <b>' + ap[0][0] + '</b> (' + nthP(ap[0][1]) + ') &middot; Weakest: <b>' + ap[ap.length - 1][0] + '</b> (' + nthP(ap[ap.length - 1][1]) + ')');
-    return card.node();
+    const card = document.createElement('div'); card.className = 'pcard pft';
+    card.innerHTML = '<div class="pfw"><table class="table"><thead><tr><th>Stat</th><th></th><th>Pctl</th><th>' + (all && r.grp === 'GK' ? 'Value' : 'Per 90') + '</th></tr></thead><tbody>' + body + '</tbody></table></div>' +
+      (ap.length > 1 ? '<div class="ft">Best: <b>' + ap[0][0] + '</b> (' + nthP(ap[0][1]) + ') &middot; Weakest: <b>' + ap[ap.length - 1][0] + '</b> (' + nthP(ap[ap.length - 1][1]) + ')</div>' : '');
+    card.addEventListener('mousemove', ev => { const el = ev.target.closest('tr[data-i]'); if (!el) { if (!ev.target.closest('[data-ctip]')) hideTip(); return; } const q = rows[+el.dataset.i]; showTip(ev, all ? arTip(r, q[0], q[1]) : inputTip(r, q[0])); });
+    card.addEventListener('mouseleave', hideTip);
+    return card;
   }
 
   /* Teams: Goals Above Replacement split by component, one row per club. Percentile = position on a bell curve fitted to the clubs (see teamPct).
      st = { mode: 'total' | 'p90' (scaled to 990 minutes), sort: 'total' | 'gs' | 'gc' | 'gp' | 'gg' }. */
-/* 37_allround.js: Component: the all-round player profile (twelve export figures as percentiles in the position group, whatever the position). (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
+/* 37_allround.js: Component: the all-round player profile (export figures as percentiles in the position group, whatever the position: thirteen for outfield players, eight for keepers). (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   /* [stat key (META.att), label]. Keepers have their own set. Fewer-is-better comes from the stat's own flag, so a longer bar is always better. */
   const AROUND = [['Attacking', [['gl', 'Goals'], ['sh', 'Shots'], ['xa', 'Expected assists'], ['ca', 'Crosses attempted']]],
     ['With the Ball', [['dr', 'Dribbles'], ['pr', 'Progressive passes'], ['pa', 'Passes attempted'], ['pl', 'Possession lost']]],
-    ['Without the Ball', [['pw', 'Possessions won'], ['pa2', 'Pressures attempted'], ['tk', 'Tackles'], ['aa', 'Aerial challenges']]]];
+    ['Without the Ball', [['pw', 'Possessions won'], ['pa2', 'Pressures attempted'], ['tk', 'Tackles'], ['aa', 'Aerial challenges'], ['hl', 'Headers lost']]]];
   const AROUND_GK = [['Keeping', [['xgp', 'Goals prevented'], ['sv', 'Saves'], ['svp', 'Save %'], ['gcn', 'Goals conceded']]],
     ['With the Ball', [['pa', 'Passes attempted'], ['pp', 'Pass completion %'], ['pr', 'Progressive passes'], ['pl', 'Possession lost']]]];
   const arSets = r => r.grp === 'GK' ? AROUND_GK : AROUND;
-  /* one figure of one player: value, percentile (bar length), pool and whether fewer is better. 'xgp' is the only one that is not a stat-page figure. */
+  /* one figure of one player: value, percentile (bar length), pool and whether fewer is better. 'xgp' and 'hl' are formula inputs, not stat-page figures. */
   function arStat(r, k) {
-    const meta = META.att.find(m => m[0] === k), lower = !!(meta && meta[6]), get = k === 'xgp' ? q => q.inp ? q.inp.xgp : null : q => q.att ? q.att[k] : null;
+    const inp = k === 'xgp' || k === 'hl', meta = META.att.find(m => m[0] === k), lower = inp ? !!NEG[k] : !!(meta && meta[6]), get = inp ? q => q.inp ? q.inp[k] : null : q => q.att ? q.att[k] : null;
     const pool = LEAGUE.filter(q => q.grp === r.grp && get(q) != null), v = get(r);
     return { v, pool, get, lower, pct: v == null ? null : pctRank(pool, r, get, lower), txt: v == null ? '\u2013' : meta && meta[4] === 'p' ? Math.round(v) + '%' : v.toFixed(meta ? meta[3] : 2) };
   }
   function arTip(r, k, label) {
-    const a = arStat(r, k), vs = a.pool.map(a.get), fmt = x => x == null ? '&ndash;' : k === 'svp' || k === 'pp' ? Math.round(x) + '%' : x.toFixed(2), t = qTier(a.pct);
-    return tipBox(Object.assign(playerHead(r), { lead: label + (k === 'svp' || k === 'pp' ? '' : ' per 90 minutes'), rows: [{ n: 'This player', v: a.txt }, { n: 'League ' + esc(r.grp) + ' median', v: fmt(d3.median(vs)) },
-      { n: 'League ' + esc(r.grp) + ' ' + (a.lower ? 'lowest' : 'highest'), v: fmt(a.lower ? d3.min(vs) : d3.max(vs)) }],
-      note: '<b>' + t.name + '</b>, ' + nthP(a.pct) + ' percentile.' + (a.lower ? ' Fewer is better.' : '') }));
+    const a = arStat(r, k), vs = a.pool.map(a.get), fmt = x => x == null ? '&ndash;' : k === 'svp' || k === 'pp' ? Math.round(x) + '%' : x.toFixed(2);
+    return figTip(r, { lead: label + (k === 'svp' || k === 'pp' ? '' : ' per 90 minutes'), value: a.txt, pct: a.pct, pool: a.pool.length,
+      rows: [{ n: 'League ' + esc(r.grp) + ' median', v: fmt(d3.median(vs)) }, { n: 'League ' + esc(r.grp) + ' ' + (a.lower ? 'lowest' : 'highest'), v: fmt(a.lower ? d3.min(vs) : d3.max(vs)) }],
+      note: a.lower ? 'Fewer is better.' : '' });
   }
   /* the choice of profile, shared by Player Profile and Player Comparison */
   const arMode = { m: ['pizza', 'all', 'gar'].includes(store.getStr(LSK('profile'))) ? store.getStr(LSK('profile')) : 'pizza' };
@@ -989,102 +953,98 @@
   const arFilter = () => filterBar(arMode, [{ k: 'm', label: 'Profile', opts: [['pizza', 'Pizza'], ['all', 'Bars'], ['gar', 'Rating Inputs']] }]);
   /* Player Comparison has no pizza: both all-round choices are its bars */
   const arCmp = () => { const st = { m: arMode.m === 'gar' ? 'gar' : 'all' }; return { st, fb: filterBar(st, [{ k: 'm', label: 'Profile', opts: [['all', 'All-Round'], ['gar', 'Rating Inputs']] }]) }; };
-  /* pizzaCard(r): the same figures as a pizza chart. One slice each, its length the percentile, its colour the quality ramp; the outer arc groups the slices; raw values round the rim. */
+  /* pizzaCard(r): the same figures as a pizza chart (gallery PZ2-10, bands uncoloured). Each category is a wedge pulled out from the middle with its name written round it; each figure is a well filled to its percentile in the quality ramp; raw values round the rim. */
+  let pzN = 0;
   function pizzaCard(r) {
-    const sets = arSets(r), items = [].concat(...sets.map((s, gi) => s[1].map(i => ({ k: i[0], label: i[1], gi }))));
-    const nw = innerWidth < 600, W = nw ? 340 : 440, H = nw ? 350 : 420, R = nw ? 96 : 126, r0 = 24, step = 2 * Math.PI / items.length;
-    const card = d3.create('div').attr('class', 'pcard pizza'), svg = card.append('svg').attr('viewBox', [0, 0, W, H]).attr('width', '100%').attr('role', 'img').attr('aria-label', r.name + ': percentiles in the position group');
-    const g = svg.append('g').attr('transform', 'translate(' + W / 2 + ',' + (H - 22) / 2 + ')'), rad = p => r0 + (R - r0) * p / 100, arc = d3.arc();
-    [25, 50, 75, 100].forEach(p => g.append('circle').attr('r', rad(p)).attr('fill', 'none').attr('stroke', 'var(--line)').attr('stroke-width', p === 50 ? 2 : 1).attr('stroke-dasharray', p === 50 ? '4 3' : null));
-    const badges = [];
-    items.forEach((it, i) => {
-      const a = arStat(r, it.k), a0 = i * step, mid = a0 + step / 2, sn = Math.sin(mid), cs = -Math.cos(mid), t = a.pct == null ? null : qTier(a.pct), part = o => arc({ innerRadius: r0, outerRadius: o, startAngle: a0 + 0.012, endAngle: a0 + step - 0.012 });
-      g.append('path').attr('d', part(R)).attr('fill', 'var(--dim)').attr('opacity', 0.1);
-      if (t) { g.append('path').attr('d', part(Math.max(r0 + 2, rad(a.pct)))).attr('fill', t.bg || 'var(--dim)'); badges.push({ sn, cs, at: Math.max(r0 + 12, rad(a.pct) - 11), pct: Math.round(a.pct), t }); }
-      /* name (split over two lines when long) and value outside the rim */
-      const words = it.label.split(' '), lines = it.label.length > 12 && words.length > 1 ? [words[0], words.slice(1).join(' ')] : [it.label], lh = nw ? 11.5 : 13, n = lines.length + 1;
-      const x = sn * (R + 12), y = cs * (R + 14), anchor = sn > 0.2 ? 'start' : sn < -0.2 ? 'end' : 'middle', top = y - (cs < -0.5 ? (n - 1) * lh : cs > 0.5 ? 0 : (n - 1) * lh / 2);
-      lines.concat([a.txt]).forEach((s, j) => g.append('text').attr('class', j === lines.length ? 'cellv' : 'lab').attr('x', x).attr('y', top + j * lh).attr('dy', '.35em').attr('text-anchor', anchor)
-        .attr('fill', j === lines.length ? 'var(--mute)' : 'var(--ink)').style('font-size', (nw ? 10 : 11.5) + 'px').text(s));
-      g.append('path').attr('d', part(R + 4)).attr('fill', 'transparent').on('mousemove', ev => showTip(ev, arTip(r, it.k, it.label))).on('mouseleave', hideTip);
+    const sets = arSets(r), step = 2 * Math.PI / d3.sum(sets, s => s[1].length), id = 'pz' + (++pzN);
+    const nw = innerWidth < 600, W = nw ? 340 : 460, H = nw ? 350 : 424, R = nw ? 92 : 128, r0 = nw ? 24 : 30, off = nw ? 5 : 7, bandW = nw ? 12 : 15, lab = nw ? 24 : 30, lh = nw ? 11.5 : 13;
+    const card = d3.create('div').attr('class', 'pcard pizza'), svg = card.append('svg').attr('viewBox', [-W / 2, -H / 2, W, H]).attr('width', '100%').attr('role', 'img').attr('aria-label', r.name + ': percentiles in the position group');
+    const g = svg.append('g'), rad = p => r0 + (R - r0) * p / 100, xy = (m, at) => [Math.sin(m) * at, -Math.cos(m) * at];
+    const arc = (a0, a1, inner, outer, gap, round) => d3.arc().cornerRadius(round)({ innerRadius: inner, outerRadius: outer, startAngle: a0 + gap, endAngle: a1 - gap });
+    /* the inside of a well's top edge is shaded */
+    const f = svg.append('defs').append('filter').attr('id', id + 'in').attr('x', '-20%').attr('y', '-20%').attr('width', '140%').attr('height', '140%');
+    f.append('feOffset').attr('in', 'SourceAlpha').attr('dy', 3); f.append('feGaussianBlur').attr('stdDeviation', 2.5).attr('result', 'b');
+    f.append('feComposite').attr('in', 'SourceAlpha').attr('in2', 'b').attr('operator', 'out').attr('result', 'edge');
+    f.append('feFlood').attr('flood-color', '#000').attr('flood-opacity', 0.45); f.append('feComposite').attr('in2', 'edge').attr('operator', 'in').attr('result', 'shade');
+    const merge = f.append('feMerge'); merge.append('feMergeNode').attr('in', 'SourceGraphic'); merge.append('feMergeNode').attr('in', 'shade');
+    const well = (w, d) => w.append('path').attr('d', d).attr('fill', 'var(--well)').attr('filter', 'url(#' + id + 'in)');
+    const text = (w, x, y, s, size) => w.append('text').attr('x', x).attr('y', y).attr('dy', '.35em').attr('text-anchor', 'middle').style('font-size', size + 'px').style('pointer-events', 'none').text(s);
+    let at = 0;
+    sets.forEach((set, gi) => {
+      const a0 = at * step, a1 = (at + set[1].length) * step, mid = (a0 + a1) / 2, shift = xy(mid, off), w = g.append('g').attr('transform', 'translate(' + shift + ')');
+      /* the category's name round its band; in the lower half it runs the other way so it reads upright */
+      const under = Math.cos(mid) < -0.3, br = R + 3 + bandW / 2, p = a => xy(a, br).join();
+      well(w, arc(a0, a1, R + 3, R + 3 + bandW, 0.02, 3));
+      w.append('path').attr('id', id + 'n' + gi).attr('fill', 'none').attr('d', 'M' + p(under ? a1 : a0) + ' A' + br + ',' + br + ' 0 ' + (a1 - a0 > Math.PI ? 1 : 0) + ' ' + (under ? 0 : 1) + ' ' + p(under ? a0 : a1));
+      w.append('text').attr('dy', '.35em').style('font-size', (nw ? 8.5 : 10) + 'px').style('font-weight', 800).style('letter-spacing', '.08em').style('fill', 'var(--ink)')
+        .append('textPath').attr('href', '#' + id + 'n' + gi).attr('startOffset', '50%').attr('text-anchor', 'middle').text(set[0].toUpperCase());
+      set[1].forEach(([k, label], j) => {
+        const a = arStat(r, k), s0 = a0 + j * step, sm = s0 + step / 2;
+        well(w, arc(s0, s0 + step, r0, R, 0.012, 4));
+        if (a.pct != null) {
+          const t = qTier(a.pct), pct = Math.round(a.pct), [x, y] = xy(sm, Math.max(r0 + 13, rad(a.pct) - 12)), bw = String(pct).length * 7 + 9;
+          w.append('path').attr('d', arc(s0, s0 + step, r0, Math.max(r0 + 8, rad(a.pct)), 0.012, 4)).attr('fill', t.bg || 'var(--dim)');
+          w.append('rect').attr('x', x - bw / 2).attr('y', y - 8.5).attr('width', bw).attr('height', 17).attr('rx', 8).attr('fill', t.bg || 'var(--dim)').attr('stroke', 'rgba(0,0,0,.45)');
+          text(w, x, y, pct, 10.5).attr('class', 'cellv').attr('fill', t.fg).style('font-weight', 700);
+        }
+        /* name (split over two lines when long) and value outside the rim */
+        const words = label.split(' '), lines = label.length > 11 && words.length > 1 ? [words[0], words.slice(1).join(' ')] : [label], n = lines.length + 1;
+        const [x, y] = xy(sm, R + lab), sn = Math.sin(sm), cs = -Math.cos(sm), anchor = sn > 0.2 ? 'start' : sn < -0.2 ? 'end' : 'middle', top = y - (cs < -0.5 ? (n - 1) * lh : cs > 0.5 ? 0 : (n - 1) * lh / 2);
+        lines.concat([a.txt]).forEach((s, m) => text(g, x, top + m * lh, s, nw ? 10 : 11.5).attr('class', m === lines.length ? 'cellv' : 'lab').attr('text-anchor', anchor).attr('fill', m === lines.length ? 'var(--mute)' : 'var(--ink)'));
+        w.append('path').attr('d', arc(s0, s0 + step, r0, R + 2, 0, 0)).attr('fill', 'transparent').on('mousemove', ev => showTip(ev, arTip(r, k, label))).on('mouseleave', hideTip);
+      });
+      at += set[1].length;
     });
-    badges.forEach(b => { const x = b.sn * b.at, y = b.cs * b.at, w = String(b.pct).length * 6.5 + 7;
-      g.append('rect').attr('x', x - w / 2).attr('y', y - 8).attr('width', w).attr('height', 16).attr('rx', 8).attr('fill', b.t.bg || 'var(--dim)').attr('stroke', 'var(--panel)').attr('stroke-width', 1.5).style('pointer-events', 'none');
-      g.append('text').attr('class', 'cellv').attr('x', x).attr('y', y).attr('dy', '.35em').attr('text-anchor', 'middle').attr('fill', b.t.fg).style('font-size', '10px').style('font-weight', 700).style('pointer-events', 'none').text(b.pct); });
-    g.append('circle').attr('r', r0 - 2).attr('fill', grpColor(r.grp));
-    g.append('text').attr('text-anchor', 'middle').attr('dy', '.35em').attr('fill', '#0a2540').style('font', '700 11px var(--font)').text(r.grp === 'Wide/AM' ? 'W/AM' : r.grp);
-    /* the groups: an arc round the outside of the slices, keyed underneath */
-    let at = 0; const cols = sets.map((s, gi) => T.cat[[3, 1, 2][gi % 3]]);
-    sets.forEach((s, gi) => { g.append('path').attr('d', arc({ innerRadius: R + 3, outerRadius: R + 6, startAngle: at * step + 0.03, endAngle: (at + s[1].length) * step - 0.03 })).attr('fill', cols[gi]); at += s[1].length; });
-    card.append('div').attr('class', 'pzk').html(sets.map((s, gi) => '<span><i style="background:' + cols[gi] + '"></i>' + s[0] + '</span>').join('') + '<span>Dashed ring = 50th</span>');
+    g.append('circle').attr('r', r0 - 10).attr('fill', grpColor(r.grp));
+    text(g, 0, 0, r.grp === 'Wide/AM' ? 'W/AM' : r.grp, nw ? 9 : 11.5).attr('fill', '#0a2540').style('font-weight', 800);
     return card.node();
   }
-/* 38_teams_keepers.js: Keeper dots. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
-  /* Keepers: expected goals prevented per 90, best first, one row per keeper. Replacement line with the same red/green tint as the strips; dots coloured by percentile among eligible league keepers. st = { view: 'raw' | 'gar' }. */
-  function keepers(el, st) {
-    const svg = svgIn(el), W = el.clientWidth, H = el.clientHeight, gar = st.view === 'gar';
-    const rows = D.filter(r => r.grp === 'GK' && (r.eligible || r.club) && r.xgp != null && (st.low !== 'hide' || !r.low)).sort((a, b) => b.xgp - a.xgp), rv = META.repl.GK.gk;
-    const val = r => gar ? r.xgp - rv : r.xgp, zero = gar ? 0 : rv, nw = W < 620 || H < 330, cw = nw ? 0 : 300;
-    const m = nw ? { t: 2, r: 74, b: 24, l: 132 } : { t: 30, r: 60, b: 48, l: cw + 148 };
-    const n = Math.max(rows.length, 1), step = Math.min(88, (H - m.t - m.b) / n);
+/* 38_teams_keepers.js: Keeper Dots' table and the wage chart's tooltip. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope. Components: see ../AGENTS.md.) */
+  /* dotTrack(o): one value as a dot on a sunken track shared by a column (.dot-track). o = { at: percent along, line: percent of the line (tinted either side), size: dot width px, fill: colour ('' = hollow), ring: outlined } */
+  const dotTrack = o => '<span class="dot-track" style="--line:' + o.line.toFixed(2) + '%"><s></s><em class="' + (o.ring ? 'ring' : '') + (o.fill ? '' : ' hollow') + '" style="--at:' + o.at.toFixed(2) + '%;--d:' + o.size.toFixed(1) + 'px' + (o.fill ? ';--tier:' + o.fill : '') + '"></em></span>';
+  /* Keepers: expected goals prevented per 90, best first, one row per keeper, each a dot against the replacement line, coloured by percentile among eligible league keepers. st = { view: 'raw' | 'gar', low, size }. */
+  function keepers(host, st) {
+    const gar = st.view === 'gar', rv = META.repl.GK.gk, val = r => gar ? r.xgp - rv : r.xgp, zero = gar ? 0 : rv;
+    const rows = D.filter(r => r.grp === 'GK' && (r.eligible || r.club) && r.xgp != null && (st.low !== 'hide' || !r.low)).sort((a, b) => b.xgp - a.xgp);
     const ext = d3.extent(rows.map(val).concat([zero]));
-    const x = d3.scaleLinear().domain([Math.min(ext[0], zero - 0.05), Math.max(ext[1], zero + 0.05)]).nice().range([m.l, W - m.r]);
-    const rad = st.size === 'fix' ? () => Math.min(8, step / 2.4) : d3.scaleSqrt().domain([0, d3.max(rows, r => r.min)]).range([5, Math.min(14, step / 2.1)]);
-    const g = svg.append('g'), rx = x(zero), bot = m.t + n * step;
-    if (!nw) g.append('text').attr('class', 'sub').attr('x', 0).attr('y', 14).text('KEEPER');
-    if (!nw) g.append('text').attr('class', 'sub').attr('x', cw + 6).attr('y', 14).text('PERCENTILE AMONG LEAGUE KEEPERS');
-    g.append('rect').attr('x', m.l).attr('y', m.t).attr('width', Math.max(0, rx - m.l)).attr('height', n * step).attr('fill', qTier(10).bg).attr('opacity', 0.10);
-    g.append('rect').attr('x', rx).attr('y', m.t).attr('width', Math.max(0, W - m.r - rx)).attr('height', n * step).attr('fill', qTier(70).bg).attr('opacity', 0.10);
-    gridLines(g, x, 0, 0, m.t, bot, true);
-    axisX(g, d3.axisBottom(x).ticks(nw ? 3 : 7), bot + (nw ? 0 : 4), false);
-    if (!nw) g.append('text').attr('class', 'axt').attr('x', W - m.r).attr('y', bot + 36).attr('text-anchor', 'end').text((gar ? 'Expected goals prevented above replacement per 90' : 'Expected goals prevented per 90') + ' (right is better); dot size = ' + (st.size === 'fix' ? 'fixed' : 'minutes'));
-    g.append('line').attr('class', 'zero').attr('x1', rx).attr('x2', rx).attr('y1', m.t).attr('y2', bot);
-    if (!nw) g.append('text').attr('class', 'sub').attr('x', rx + 4).attr('y', m.t + 12).text('replacement level');
-    const pts = [];
-    rows.forEach((r, i) => {
-      const cy = m.t + i * step + step / 2, ip = r.ip && r.ip.xgp != null ? r.ip.xgp : null, t = ip == null ? null : qTier(ip);
-      if (r.club) g.append('rect').attr('x', 0).attr('y', cy - step / 2).attr('width', W).attr('height', step).attr('fill', 'var(--dim)').attr('opacity', 0.14);
-      g.append('line').attr('class', 'headline').attr('x1', 0).attr('x2', nw ? W : W - m.r).attr('y1', cy + step / 2).attr('y2', cy + step / 2);
-      g.append('text').attr('x', 0).attr('y', nw && step < 30 ? cy + 5 : cy - 3).attr('fill', 'var(--ink)').style('font-size', nw ? '13px' : '14.5px').style('font-weight', r.club ? 700 : 600).text(r.name + (r.low ? ' *' : ''));
-      g.append('text').attr('class', 'sub').attr('x', 0).attr('y', cy + 13).style('font-weight', 700).text(nw ? (step < 30 ? '' : r.team) : r.pos + ' \u00B7 ' + r.team + ' \u00B7 ' + f0(r.min) + ' min');
-      if (nw) { g.append('rect').attr('x', W - 62).attr('y', cy - Math.min(24, step - 3) / 2).attr('width', 62).attr('height', Math.min(24, step - 3)).attr('fill', t ? t.bg : 'none').attr('stroke', t ? null : 'var(--line)');
-        g.append('text').attr('class', 'cellv').attr('x', W - 10).attr('y', cy).attr('dy', '.35em').attr('text-anchor', 'end').attr('fill', t ? t.fg : 'var(--ink)').style('font-size', '13px').text(s2(val(r))); }
-      else if (t) { g.append('rect').attr('x', cw + 6).attr('y', cy - 11).attr('width', 136).attr('height', 22).attr('fill', t.bg || 'var(--dim)');
-        g.append('text').attr('class', 'cellv').attr('x', cw + 74).attr('y', cy).attr('dy', '.35em').attr('text-anchor', 'middle').attr('fill', t.fg || 'var(--ink)').style('font-size', '12px').text(t.name + ' \u00B7 ' + nthP(ip)); }
-      pts.push({ r, cx: x(val(r)), cy, rr: rad(r.min), t });
-    });
-    pts.sort((p, q) => q.rr - p.rr);
-    g.append('g').selectAll(null).data(pts).join('circle').attr('class', d => d.r.club ? 'dot' : 'ldot').attr('cx', d => d.cx).attr('cy', d => d.cy).attr('r', d => d.rr)
-      .attr('fill', d => !d.r.eligible ? 'none' : d.r.club ? (d.t ? d.t.bg : T.palette.score) : null).style('stroke', d => d.r.club || !d.r.eligible ? 'var(--ink)' : null)
-      .style('stroke-width', d => !d.r.eligible ? '2px' : d.r.club ? '1.4px' : null).style('opacity', 1).style('pointer-events', 'none');
-    if (!nw) pts.forEach(d => g.append('text').attr('class', 'val').attr('x', d.cx + d.rr + 8).attr('y', d.cy).attr('dy', '.35em').style('pointer-events', 'none').text(s2(val(d.r))));
-    const ring = g.append('circle').attr('fill', 'none').attr('stroke', 'var(--ink)').attr('stroke-width', 2).style('display', 'none').style('pointer-events', 'none');
-    svg.style('cursor', 'default').on('mousemove', ev => {
-      const [mx, my] = d3.pointer(ev, svg.node()); let hit = null, hd = 0;
-      pts.forEach(d => { const dist = Math.hypot(mx - d.cx, my - d.cy); if (dist <= d.rr + 4 && (!hit || d.rr < hit.rr || (d.rr === hit.rr && dist < hd))) { hit = d; hd = dist; } });
-      if (hit) { ring.style('display', null).attr('cx', hit.cx).attr('cy', hit.cy).attr('r', hit.rr + 3); svg.style('cursor', 'pointer'); showTip(ev, playerBars(hit.r, null)); }
-      else { ring.style('display', 'none'); svg.style('cursor', 'default'); hideTip(); }
-    }).on('mouseleave', () => { ring.style('display', 'none'); hideTip(); });
-    svg.attr('aria-label', 'Goalkeepers ranked by expected goals prevented per 90');
+    const x = d3.scaleLinear().domain([Math.min(ext[0], zero - 0.05), Math.max(ext[1], zero + 0.05)]).nice().range([3, 97]), tf = x.tickFormat(7);
+    const rad = st.size === 'fix' ? () => 16 : d3.scaleSqrt().domain([0, d3.max(rows, r => r.min) || 1]).range([10, 26]);
+    const line = x(zero);
+    const tr = (r, i) => {
+      const ip = r.ip && r.ip.xgp != null ? r.ip.xgp : null, t = ip == null ? null : qTier(ip);
+      return '<tr data-i="' + i + '"' + (r.club ? ' class="mine"' : '') + '><td class="nm"><b>' + esc(r.name) + (r.low ? '&nbsp;*' : '') + '</b><small>' + esc(r.pos) + ' &middot; ' + esc(r.team) + ' &middot; ' + f0(r.min) + ' min</small></td>' +
+        '<td class="pc">' + (t ? '<span class="value tag" style="--tier:' + t.bg + ';--tier-ink:' + t.fg + '">' + t.name + ' &middot; ' + nthP(ip) + '</span>' : '&ndash;') + '</td>' +
+        '<td class="trk">' + dotTrack({ at: x(val(r)), line, size: rad(r.min), fill: !r.eligible ? '' : r.club ? (t ? t.bg : T.palette.score) : 'var(--dim)', ring: r.club || !r.eligible }) + '</td>' +
+        '<td class="vl"><span class="lg">' + numWell(s2(val(r))) + '</span><span class="sm">' + tierBadge(ip, s2(val(r))) + '</span></td></tr>';
+    };
+    const cols = '<colgroup><col class="nm"><col class="pc"><col class="trk"><col class="vl"></colgroup>';
+    const th = (c, inner) => '<th class="' + c + '">' + inner + '</th>';
+    const axis = '<tr><td></td><td class="pc"></td><td class="trk"><div class="tb-axis">' + x.ticks(host.clientWidth < 1100 ? 3 : 7).map(t =>'<span style="left:' + x(t) + '%">' + tf(t).replace('-', '\u2212') + '</span>').join('') +
+      '</div><small class="kcap">' + (gar ? 'Expected goals prevented above replacement per 90' : 'Expected goals prevented per 90') + ' (right is better); dot size = ' + (st.size === 'fix' ? 'fixed' : 'minutes') + '</small></td><td></td></tr>';
+    /* headings and the axis sit outside the scrolling box, with the same column widths */
+    host.innerHTML = '<table class="table ptb">' + cols + '<thead><tr>' + th('nm', 'Keeper') + th('pc', 'Percentile among league keepers') +
+      th('trk', '<span class="rl" style="left:' + line.toFixed(2) + '%">replacement level</span>') + th('vl', 'Per 90') + '</tr></thead></table><div class="plist sc"><table class="table ptb">' + cols + '<tbody>' + rows.map(tr).join('') + '</tbody></table></div>' +
+      '<table class="table ptb kax">' + cols + '<tbody>' + axis + '</tbody></table>';
+    host.onmousemove = ev => { const el = ev.target.closest('tr[data-i]'); if (!el) { hideTip(); return; } showTip(ev, playerBars(rows[+el.dataset.i], null)); };
+    host.onmouseleave = hideTip;
   }
 
   /* Tooltip for the wage chart: what the player costs, what they give, and how that compares, then the category split. */
-/* 40_cost_war.js: Wage vs contribution, WAR parts, waterfall, replacement strip. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
+/* 40_cost_war.js: Wage against contribution. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   function costTip(r) {
     const pool = LEAGUE.filter(q => q.wlo != null), gpool = pool.filter(q => q.grp === r.grp), w = wageMid(r), ww = vfm(r), wp = vfmPct(r);
     const mx = f => Math.max(0.0001, ...pool.map(q => Math.abs(f(q)))), others = gpool.filter(q => q !== r);
     const medG = others.length ? d3.median(others, wageMid) : null, cheaper = others.length ? 100 * others.filter(q => wageMid(q) > w).length / others.length : null;
-    const row = (n, d, v, c, t, max, tot) => tipRow({ n, d, v, c, t, max, tot });
-    const pt = qTier(r.pct == null ? 50 : r.pct), wt = qTier(wp), tiers = x => qTier(x);
-    const cats = ['gs', 'gc', 'gp'].concat(r.grp === 'GK' ? ['gg'] : []).map(c => { const p = grpPct(r, c), t = tiers(p); return row({ gs: 'Scoring', gc: 'Creating', gp: 'Preventing', gg: 'Keeper' }[c], r[c], s2(r[c]), t.bg, t.name + ', ' + nthP(p) + ' percentile', 0.6); });
-    return tipBox(Object.assign(playerHead(r), { lead: 'Cost against contribution' })) +
-      '<div class="tb">' +
-      row('Above Replacement per 90', r.gar, s2(r.gar), pt.bg, pt.name + ', ' + nthP(r.pct == null ? 50 : r.pct) + ' percentile in position', mx(q => q.gar)) +
-      tipRow({ n: 'Wage a year', d: w, max: 2 * (medG || w), left: true, v: kfmt(w), t: cheaper == null ? '' : 'cheaper than ' + Math.round(cheaper) + '% of league ' + esc(r.grp) + 's' }) +
-      row('Value for Money', ww, s2(ww), wt.bg, wt.name + ', ' + nthP(wp) + ' percentile in the league', mx(vfm), true) + '</div>' +
+    const pp = r.pct == null ? 50 : r.pct, pt = qTier(pp), wt = qTier(wp);
+    const cats = ['gs', 'gc', 'gp'].concat(r.grp === 'GK' ? ['gg'] : []).map(c => { const p = grpPct(r, c), t = qTier(p); return { n: { gs: 'Scoring', gc: 'Creating', gp: 'Preventing', gg: 'Keeper' }[c], d: r[c], c: t.bg, tag: tipTag(t, p) }; });
+    /* the wage: a plain bar out of twice the league median for the position group, so the tick in the middle is that median */
+    const wbar = '<span class="value-bar long thick marked" style="--p:' + Math.min(100, w / (2 * (medG || w)) * 100).toFixed(1) + '%;--m:50%;--tier:var(--dim)"><i></i></span>';
+    const wsub = cheaper == null ? '' : '<small>cheaper than ' + Math.round(cheaper) + '% of league ' + esc(r.grp) + 's</small>';
+    return tipBox(Object.assign(playerHead(r), { hero: tipHero(s2(r.gar), { t: pt, p: pp }, 'above replacement per 90 &middot; in ' + esc(r.grp)), scale: tipBar(pp, pt), lead: 'Cost against contribution',
+      rows: [{ n: 'Wage a year' + wsub, v: kfmt(w), bar: wbar }, { n: 'Value for Money', d: ww, max: mx(vfm), c: wt.bg, tag: tipTag(wt, wp), tot: true }] })) +
       '<div class="tn">' + (r.club ? 'Our wage, exact' : 'Scouting estimate: ' + wageLine(r) + ', midpoint plotted') + (medG != null ? ' &middot; league ' + esc(r.grp) + ' median ' + kfmt(medG) + ' (' + (w >= medG ? Math.round((w / medG - 1) * 100) + '% above' : Math.round((1 - w / medG) * 100) + '% below') + ')' : '') +
       '<br>The wage is ' + kfmt(Math.abs(w - V_MW * 10000)) + (w >= V_MW * 10000 ? ' above' : ' below') + ' the league average (' + kfmt(V_MW * 10000) + '), which at the league exchange rate ' + (w >= V_MW * 10000 ? 'costs ' : 'saves ') + Math.abs(vfmCost(r)).toFixed(2) + ' goals per 90, against ' + s2(vfmGain(r)) + ' contributed beyond the average player. Value for Money ' + s2(ww) + '.</div>' +
-      tipBox({ lead: 'Where the contribution comes from' }) + '<div class="tb">' + cats.join('') + '</div>' +
+      tipBox({ lead: 'Where the contribution comes from', max: 0.6, rows: cats }) +
       '<div class="tn">Colours: percentile ramp, within the position group (above replacement and categories) or across the league (Value for Money). The wage bar is plain: the tick marks the league median wage for the position group.</div>';
   }
   /* Cost: Goals Above Replacement per 90 against annual wage. Cheaper is to the right so that top right is best.
@@ -1112,7 +1072,7 @@
     g.append('line').attr('class', 'zero').attr('x1', xm).attr('x2', xm).attr('y1', m.t).attr('y2', H - m.b).style('stroke-dasharray', '4 4');
     g.append('text').attr('class', 'sub').attr('x', xm + 5).attr('y', m.t + 32).text(nw ? '' : 'league median wage ' + kfmt(mw));
     /* value-for-money lines: contribution that the wage is worth. k = 0 is the league-average value; each line above is that much better */
-    const dom = x.domain(), yd = y.domain();
+    const dom = x.domain();
     [[0, 'average value'], [0.15, '+0.15'], [0.3, '+0.30']].forEach(([k, lab]) => {
       const w0 = dom[1], w1 = dom[0], ws = d3.range(0, 81).map(i => lgS ? w0 * Math.pow(w1 / w0, i / 80) : w0 + (w1 - w0) * i / 80), ptsK = ws.map(w => [x(w), y(V_MG + k + V_RATE * (w / 10000 - V_MW))]).filter(q => q[1] >= m.t && q[1] <= H - m.b);
       if (ptsK.length < 2) return;
@@ -1147,59 +1107,6 @@
       } else { ring.style('display', 'none'); svg.style('cursor', 'default'); hideTip(); }
     }).on('mouseleave', () => { ring.style('display', 'none'); rangeG.selectAll('*').remove(); hideTip(); });
     svg.attr('aria-label', 'Goals Above Replacement per 90 against annual wage; cheaper is to the right');
-  }
-
-  /* WAR explanation: formula for one player, shown as a table, a waterfall and the replacement set of the player's position group. */
-  const WEIGHTS = { pr: 0.025, drb: 0.025, pw: 0.01, tck: 0.01, hw: 0.005, clr: 0.005, blk: 0.005, pl: 0.01, hl: 0.01 };
-  function warParts(r) {
-    const i = r.inp, rp = META.repl[r.grp];
-    const sc = i.score, cr = (i.pr + i.drb) * WEIGHTS.pr + i.xa - i.pl * WEIGHTS.pl, pv = (i.pw + i.tck) * WEIGHTS.pw + (i.hw + i.clr + i.blk) * WEIGHTS.hw - i.hl * WEIGHTS.hl, gk = r.grp === 'GK' ? i.xgp : 0;
-    return { sc, cr, pv, gk, total: sc + cr + pv + gk, rp };
-  }
-  function waterfall(el, r) {
-    const P = warParts(r), svg = svgIn(el), W = el.clientWidth, H = el.clientHeight;
-    const steps = [['Scoring', P.sc, 'score'], ['Creating', P.cr, 'create'], ['Preventing', P.pv, 'prevent']];
-    if (r.grp === 'GK') steps.push(['Keeper', P.gk, 'keeper']);
-    const rows = []; let acc = 0;
-    steps.forEach(s_ => { rows.push({ l: s_[0], a: acc, b: acc + s_[1], v: s_[1], c: T.palette[s_[2]] }); acc += s_[1]; });
-    rows.push({ l: 'Contribution per 90', a: 0, b: acc, v: acc, c: 'var(--ink)', tot: true });
-    rows.push({ l: 'Replacement level', a: acc, b: acc - P.rp.total, v: -P.rp.total, c: 'var(--dim)' });
-    rows.push({ l: 'Above Replacement per 90', a: 0, b: acc - P.rp.total, v: acc - P.rp.total, c: 'var(--ink)', tot: true });
-    const m = { t: 6, r: 70, b: 30, l: 190 }, n = rows.length, step = (H - m.t - m.b) / n, bh = step * 0.6;
-    const vals = rows.flatMap(q => [q.a, q.b, 0]), x = d3.scaleLinear().domain([Math.min(...vals), Math.max(...vals)]).nice().range([m.l, W - m.r]);
-    const g = svg.append('g');
-    gridLines(g, x, 0, 0, m.t, m.t + n * step, true);
-    axisX(g, d3.axisBottom(x).ticks(6), m.t + n * step + 4, false);
-    g.append('line').attr('class', 'zero').attr('x1', x(0)).attr('x2', x(0)).attr('y1', m.t).attr('y2', m.t + n * step);
-    rows.forEach((q, k) => {
-      const y = m.t + k * step + (step - bh) / 2, x0 = Math.min(x(q.a), x(q.b)), w = Math.abs(x(q.b) - x(q.a));
-      g.append('text').attr('class', 'lab').attr('x', m.l - 10).attr('y', y + bh / 2).attr('dy', '.35em').attr('text-anchor', 'end').style('font-weight', q.tot ? 700 : 400).text(q.l);
-      g.append('rect').attr('class', 'bar').attr('x', x0).attr('y', y).attr('width', Math.max(w, 1)).attr('height', bh).attr('rx', 0).attr('fill', q.c);
-      if (k < rows.length - 1 && !q.tot || k === rows.length - 2) { /* connector to the next bar */ }
-      g.append('text').attr('class', 'val').attr('x', Math.max(x(q.a), x(q.b)) + 8).attr('y', y + bh / 2).attr('dy', '.35em').text(s2(q.v));
-    });
-    g.append('text').attr('class', 'axt').attr('x', W - m.r).attr('y', H - 4).attr('text-anchor', 'end').text('Goals per 90 (right is better)');
-    svg.attr('aria-label', 'Waterfall from the three contribution parts to Goals Above Replacement');
-  }
-  function replStrip(el, r) {
-    const rp = META.repl[r.grp], svg = svgIn(el), W = el.clientWidth, H = el.clientHeight;
-    const pool = D.filter(q => q.grp === r.grp && (q.eligible || q.rp));
-    const m = { t: 22, r: 24, b: 40, l: 24 };
-    const ext = d3.extent(pool.concat([r]), q => q.total), x = d3.scaleLinear().domain([Math.min(ext[0], rp.total) , Math.max(ext[1], rp.total)]).nice().range([m.l, W - m.r]);
-    const cy = (m.t + H - m.b) / 2, g = svg.append('g');
-    gridLines(g, x, 0, 0, m.t, H - m.b, true);
-    axisX(g, d3.axisBottom(x).ticks(8), H - m.b + 4, false);
-    g.append('text').attr('class', 'axt').attr('x', W - m.r).attr('y', H - 4).attr('text-anchor', 'end').text('Contribution per 90, ' + r.grp + ' (right is better)');
-    g.selectAll(null).data(pool.filter(q => !q.rp && q.name !== r.name)).join('circle').attr('class', 'ldot').attr('cx', q => x(q.total)).attr('cy', q => cy + jit(q.name) * (H - m.t - m.b) * 0.38).attr('r', 3.6).call(hover);
-    g.selectAll(null).data(pool.filter(q => q.rp && q.name !== r.name)).join('circle').attr('cx', q => x(q.total)).attr('cy', q => cy + jit(q.name) * (H - m.t - m.b) * 0.38).attr('r', 5)
-      .attr('fill', 'none').attr('stroke', T.palette.score).attr('stroke-width', 2).call(hover);
-    g.append('line').attr('class', 'zero').attr('x1', x(rp.total)).attr('x2', x(rp.total)).attr('y1', m.t).attr('y2', H - m.b).attr('stroke-dasharray', '4 3');
-    g.append('text').attr('class', 'ptl').attr('x', x(rp.total)).attr('y', m.t - 8).attr('text-anchor', 'middle').text('replacement ' + f2(rp.total));
-    const me = g.append('g').datum(r);
-    me.append('circle').attr('class', 'dot').attr('cx', x(r.total)).attr('cy', cy).attr('r', 8).attr('fill', 'var(--ink)');
-    me.append('text').attr('class', 'ptl').attr('x', x(r.total)).attr('y', cy - 14).attr('text-anchor', 'middle').text(last(r.name));
-    hover(me);
-    svg.attr('aria-label', 'League players in the position group, with the replacement set ringed and the chosen player marked');
   }
 
   /* ---------- pages ---------- */
@@ -1369,7 +1276,7 @@
     svg.style('cursor', 'default').on('mousemove', ev => {
       const [mx, my] = d3.pointer(ev, svg.node()); let hit = null, hd = 0;
       all.forEach(d => { if (!d.on) return; const dist = Math.hypot(mx - d.cx, my - d.cy); if (dist <= d.rr + 4 && (!hit || d.rr < hit.rr || (d.rr === hit.rr && dist < hd))) { hit = d; hd = dist; } });
-      if (hit) { ring.style('display', null).attr('cx', hit.cx).attr('cy', hit.cy).attr('r', hit.rr + 3); svg.style('cursor', 'pointer'); showTip(ev, '<b>Age ' + hit.r.age + '</b>' + (hit.r.exp ? ' &middot; contract to ' + hit.r.exp : '') + '<br>' + playerBars(hit.r, null)); }
+      if (hit) { ring.style('display', null).attr('cx', hit.cx).attr('cy', hit.cy).attr('r', hit.rr + 3); svg.style('cursor', 'pointer'); showTip(ev, playerBars(hit.r, null, 'age ' + hit.r.age + (hit.r.exp ? ' &middot; contract to ' + hit.r.exp : ''))); }
       else { ring.style('display', 'none'); svg.style('cursor', 'default'); hideTip(); }
     }).on('mouseleave', () => { ring.style('display', 'none'); hideTip(); });
   }
@@ -1424,7 +1331,7 @@
       [...table.tBodies].filter(b => !b.classList.contains('sep')).forEach(b => tableSort({ tHead: head.tHead, tBodies: [b], querySelectorAll: q => head.querySelectorAll(q) }, st.by, st.dir, (k, d) => { st.by = k; st.dir = d; }));
       /* the headline is the figure and its percentile in the position, which colours the row's bar */
       const rowTip = r => { const p = pctOf(m, r), t = qTier(p), pa = pctAll(m, r);
-        return tipBox(Object.assign(playerHead(r), { hero: tipHero(fmt(m, r.att[m[0]]), { t, p }, m[1] + (m[4] === 'p' ? '' : ' per 90') + ' &middot; in ' + esc(r.grp)), scale: tipBar(p, t), table: true,
+        return tipBox(Object.assign(playerHead(r), { hero: tipHero(fmt(m, r.att[m[0]]), { t, p }, m[1] + (m[4] === 'p' ? '' : ' per 90') + ' &middot; in ' + esc(r.grp)), scale: tipBar(p, t),
           rows: [{ n: 'League ' + esc(r.grp) + ' median', v: fmt(m, medOf(m, r.grp)) }, { n: 'League percentile', v: '', tag: tipTag(qTier(pa), pa) }], note: m[6] ? 'Fewer is better.' : '' })); };
       table.querySelectorAll('tr[data-i]').forEach(x => { const r = rows[+x.dataset.i];
         x.addEventListener('mousemove', ev => showTip(ev, rowTip(r)));
@@ -1477,9 +1384,9 @@
       const [px, py] = d3.pointer(ev, svg.node()); let hit = null, hd = 0;
       all.forEach(d => { const dist = Math.hypot(px - d.cx, py - d.cy); if (dist <= d.rr + 4 && (!hit || d.rr < hit.rr || (d.rr === hit.rr && dist < hd))) { hit = d; hd = dist; } });
       if (hit) { const r = hit.r; ring.style('display', null).attr('cx', hit.cx).attr('cy', hit.cy).attr('r', hit.rr + 3); svg.style('cursor', 'pointer');
-        const pct = (mm, pl) => nthP(pctRank(pl, r, q => q.att[mm[0]], mm[6]));
+        const pct = (mm, pl, n) => { const p = pctRank(pl, r, q => q.att[mm[0]], mm[6]); return { n, v: '', tag: tipTag(qTier(p), p) }; };
         showTip(ev, tipBox(Object.assign(playerHead(r), { rows: [mx, my].flatMap(mm => { const pl = LEAGUE.filter(q => q.att && q.att[mm[0]] != null);
-          return [{ n: '<b>' + mm[1] + '</b>', v: fmt(mm, r.att[mm[0]]) }, { n: 'League percentile', v: pct(mm, pl) }, { n: esc(r.grp) + ' percentile', v: pct(mm, pl.filter(q => q.grp === r.grp)) }]; }) }))); }
+          return [{ n: '<b>' + mm[1] + '</b>', v: fmt(mm, r.att[mm[0]]) }, pct(mm, pl, 'League percentile'), pct(mm, pl.filter(q => q.grp === r.grp), esc(r.grp) + ' percentile')]; }) }))); }
       else { ring.style('display', 'none'); svg.style('cursor', 'default'); hideTip(); }
     }).on('mouseleave', () => { ring.style('display', 'none'); hideTip(); });
     svg.attr('aria-label', 'Scatter of ' + mx[1] + ' against ' + my[1]);
@@ -1505,7 +1412,7 @@
           return { n: name, d: fn(me) == null ? null : fn(me) - d3.mean(pool(fn), fn), c: fn(me) == null ? null : tierOf(fn).bg };
         }).filter(r => r.d != null);
         if (cat.d != null) rows.push({ n: 'Difference from league average', d: cat.d, c: tierOf(t => t[k]).bg, tot: true });
-        return tipBox({ title: cat.n + ' Against the League Average', rows, table: true, note: TEAM_METHOD });
+        return tipBox({ title: cat.n + ' Against the League Average', rows, note: TEAM_METHOD });
       };
       const tierOf = f => { const vs = pool(f).map(f); return teamTier(teamPct(f(me), vs)); };
       const paint = t => '--tier:' + t.bg + ';--tier-ink:' + t.fg;
@@ -1637,7 +1544,7 @@
         '<div class="wxc">' + CATS.map(box).join('') + '</div>' +
         '<div class="credit">Formula and weights from <a href="https://www.youtube.com/@mustermannfm" target="_blank" rel="noopener noreferrer">MustermannFM</a>\'s WAR series on YouTube. He sets the rates for each league; this site uses one set. The series has not converted to wins so far, so this site follows the source and stays in goals.</div></div>';
   };
-/* 52_page_overview.js: Pages: Squad, Ranked Bars, Percentile Grid, pair pages. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
+/* 52_page_overview.js: Pages: Squad, Percentile Grid, pair pages. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   PAGE.overview = function (v) {
       /* Squad breakdown: every club player with minutes, one row each, sortable. Percentiles are within the player's own position group. */
       const rows = CLUB.slice().sort((a, b) => b.gar - a.gar), K4 = ['gs', 'gc', 'gp', 'gg'];
@@ -1694,12 +1601,6 @@
       fb.bind(v, () => { if (st.view === 'cat' && !K4.includes(pst.key) && pst.key !== 'name') pst.key = 'gs'; if (st.view === 'sum' && K4.includes(pst.key)) pst.key = 'gar'; draw(); });
       let w0 = 0; const fit = el => { if (el.clientWidth === w0) return; w0 = el.clientWidth; nar = cardW(el) <= 620; draw(); }; fit(host); mount(host, fit);
   };
-  PAGE.rankings = function (v) {
-      const st = { ord: 'grp' }, fb = filterBar(st, [{ k: 'ord', label: 'Order', opts: [['grp', 'By Position'], ['all', 'All Together']] }]);
-      v.innerHTML = cardPage('Ranked Bars', 'Goals Above Replacement per 90 for every ' + esc(META.club) + ' player, best first. Right is better; * = under ' + f0(META.min_minutes) + ' minutes.', [{ snap: 'page', filters: fb.html, legend: compLegend(CLUB), cls: 'fill', body: '<div class="chart"></div>' }]);
-      const ch = v.querySelector('.chart'), draw = el => divBars(el, st.ord === 'grp' ? CLUB : CLUB.slice().sort((a, b) => b.gar - a.gar), st.ord === 'grp');
-      fb.bind(v, () => draw(ch)); mount(ch, draw);
-  };
   PAGE.grid = function (v) {
       /* Percentile grid: every club player against league players of the same position group, on each category and each input of the formula. */
       const rows = CLUB.slice(), BLOCKS = [
@@ -1710,7 +1611,6 @@
       const applies = (r, k) => k === 'xgp' ? r.grp === 'GK' : r.grp !== 'GK';
       rows.forEach(r => { r._pg = posPct(r); BLOCKS.forEach(b => { r['_c' + b.id] = r.grp !== 'GK' && b.id === 'gg' ? null : grpPct(r, b.id); }); });
       const val = (r, key) => { const [t, k] = key.split(':'); if (t === 'c') return r['_c' + k]; if (t === 'i') return applies(r, k) && r.ip && r.ip[k] != null ? r.ip[k] : null; return null; };
-      const chip = (r, pc, txt, tt, cls) => tierTd(pc, txt, tt, cls);
       let key = 'grp', dir = -1, cur = rows, tight = false;
       const st = { view: 'all', ord: 'grp' }, pst = { key: 'pg', dir: -1 };
       const fb = filterBar(st, [{ k: 'view', label: 'Show', opts: [['all', 'All Categories']].concat(BLOCKS.map(b => [b.id, b.n + ' in Detail'])), phone: 'up' }, { k: 'ord', label: 'Order', opts: [['grp', 'By Position'], ['all', 'All Together']], phone: 'up' }]);
@@ -1720,7 +1620,7 @@
       const drawPhone = () => { const cols = st.view === 'all' ? [['pg', 'Overall', r => tierTd(r._pg, Math.round(r._pg), 'gar', ''), r => r._pg]].concat(BLOCKS.map(b => ['c:' + b.id, { gs: 'Score', gc: 'Create', gp: 'Prevent', gg: 'Keeper' }[b.id], r => pcTd(r, 'c:' + b.id), r => val(r, 'c:' + b.id)]))
           : BLOCKS.filter(b => b.id === st.view).flatMap(b => [['c:' + b.id, 'Overall', r => pcTd(r, 'c:' + b.id), r => val(r, 'c:' + b.id)]].concat(b.ins.map(q => ['i:' + q[0], INSHORT[q[0]], r => pcTd(r, 'i:' + q[0]), r => val(r, 'i:' + q[0])])));
         cur = phoneTable(host, { rows, name: r => [esc(r.name) + (r.low ? ' *' : ''), esc(r.pos) + ' &middot; ' + f0(r.min) + ' min'], cols, lead: st.view === 'gp' ? 0.29 : 0.33, st: pst, redraw: drawPhone, order: GROUPS.slice().reverse(), color: grpColor, group: st.ord === 'grp' ? r => r.grp : null }); };
-      const draw = () => { if (nar) { drawPhone(); return; }
+      const draw = () => { host.className = 'sqs ' + (nar ? 'sc' : 'ptw pgw'); if (nar) { drawPhone(); return; }
         const cmp = (x, y) => {
           if (key === 'name') return dir * x.name.localeCompare(y.name);
           if (key === 'min') return dir * (x.min - y.min);
@@ -1728,19 +1628,26 @@
           if (key === 'pg') return dir * (x._pg - y._pg);
           const a = val(x, key), b = val(y, key); if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1; return dir * (a - b) || y.gar - x.gar; };
         const rs = cur = rows.slice().sort(cmp);
-        const ar = k => k === key ? (dir < 0 ? ' \u25BC' : ' \u25B2') : '', on = k => k === key ? 'on' : '';
-        const sp = (k, t) => '<span data-k="' + k + '" class="' + on(k) + '">' + t + ar(k) + '</span>';
-        const th = (k, t, c) => '<th data-k="' + k + '" class="' + (c || '') + ' ' + on(k) + '">' + t + ar(k) + '</th>';
-        let h1 = '<tr><th rowspan="2" class="two l">' + sp('name', 'Player') + '<span class="sep">/</span>' + sp('min', 'Minutes') + '</th><th rowspan="2" class="two">' + sp('grp', 'Position') + '<span class="sep">/</span>' + sp('pg', 'Percentile') + '</th>', h2 = '<tr>';
-        BLOCKS.forEach(b => { h1 += '<th colspan="' + (b.ins.length + 1) + '" class="gh gb" style="--gc:' + T.palette[{ gs: 'score', gc: 'create', gp: 'prevent', gg: 'keeper' }[b.id]] + '">' + b.n + '</th>'; h2 += th('c:' + b.id, tight ? 'All' : 'Overall', 'gb') + b.ins.map(q => th('i:' + q[0], tight ? INSHORT[q[0]] : q[1])).join(''); });
+        const sp = (k, t) => gridKey(k, t, key, dir), th = (k, t, c, gc) => '<th class="' + (c || '') + '"' + (gc ? ' style="--gc:' + gc + '"' : '') + '>' + sp(k, t) + '</th>';
+        let h1 = '<tr><th rowspan="2" class="nm">' + sp('name', 'Player') + sp('min', 'Minutes') + '</th><th rowspan="2">' + sp('grp', 'Position') + sp('pg', 'Percentile') + '</th>', h2 = '<tr>';
+        BLOCKS.forEach(b => { h1 += '<th colspan="' + (b.ins.length + 1) + '" class="gh gb" style="--gc:' + GRPCOL(b.id) + '">' + b.n + '</th>'; h2 += th('c:' + b.id, tight ? 'All' : 'Overall', 'gb', GRPCOL(b.id)) + b.ins.map(q => th('i:' + q[0], tight ? INSHORT[q[0]] : q[1])).join(''); });
         h1 += '</tr>'; h2 += '</tr>';
         let prev = null;
-        host.innerHTML = '<table class="sq sq2 numt evg pgrid"><thead>' + h1 + h2 + '</thead><tbody>' + rs.map((r, i) => { const pt = qTier(r._pg), sep = key === 'grp' && prev !== r.grp; prev = r.grp;
-          return (sep ? '<tr class="ghead"><td colspan="' + (2 + BLOCKS.length + d3.sum(BLOCKS, b => b.ins.length)) + '" style="--gc:' + grpColor(r.grp) + '"><b>' + esc(r.grp) + '</b><span>' + rs.filter(q => q.grp === r.grp).length + ' players</span></td></tr>' : '') + '<tr data-i="' + i + '"><td class="l"><span class="pn">' + esc(r.name) + (r.low ? ' *' : '') + '<small>' + esc(r.pos) + ' &middot; ' + f0(r.min) + ' min</small></span></td>' +
-            '<td class="sqn fill" data-tt="gar" style="background:' + pt.bg + ';color:' + pt.fg + '"><b>' + nthP(r._pg) + '</b><small>in ' + esc(r.grp) + '</small></td>' +
-            BLOCKS.map(b => chip(r, r['_c' + b.id], Math.round(r['_c' + b.id] || 0), 'c:' + b.id, 'gb') + b.ins.map(q => { const pc = val(r, 'i:' + q[0]); return chip(r, pc, Math.round(pc || 0), 'i:' + q[0], ''); }).join('')).join('') + '</tr>'; }).join('') + '</tbody></table>';
-        evenCols(host.firstElementChild, [host.clientWidth < 900 ? 128 : 185, host.clientWidth < 900 ? 70 : 112], BLOCKS.flatMap(b => [GRPCOL(b.id)].concat(b.ins.map(() => false))), 28);
-        host.querySelectorAll('[data-k]').forEach(e => e.addEventListener('click', () => { const k = e.dataset.k; if (key === k) dir = -dir; else { key = k; dir = k === 'name' ? 1 : -1; } draw(); }));
+        const cell = (p, k, cls) => gridCell(p == null ? null : qTier(p), Math.round(p || 0), k, cls), span = 2 + BLOCKS.length + d3.sum(BLOCKS, b => b.ins.length);
+        const body = rs.map((r, i) => { const sep = key === 'grp' && prev !== r.grp; prev = r.grp;
+          return (sep ? '<tr class="ghead"><td colspan="' + span + '" style="--gc:' + grpColor(r.grp) + '"><b>' + esc(r.grp) + '</b><span>' + rs.filter(q => q.grp === r.grp).length + ' players</span></td></tr>' : '') + '<tr data-i="' + i + '"><td class="nm"><b>' + esc(r.name) + (r.low ? ' *' : '') + '</b><small>' + esc(r.pos) + ' &middot; ' + f0(r.min) + ' min</small></td>' +
+            '<td class="tot">' + mainBadge(qTier(r._pg), Math.round(r._pg), ' data-tt="gar"') + '</td>' +
+            BLOCKS.map(b => cell(r['_c' + b.id], 'c:' + b.id, 'gb') + b.ins.map(q => cell(val(r, 'i:' + q[0]), 'i:' + q[0])).join('')).join('') + '</tr>'; }).join('');
+        const kind = 'table pgt' + (tight ? ' tight' : ''), top = host.querySelector('.plist');
+        const at = top ? top.scrollTop : 0;
+        /* the headings sit outside the scrolling box, with the same column widths; growCells sizes the text of the body */
+        host.innerHTML = '<table class="' + kind + '"><thead>' + h1 + h2 + '</thead></table><div class="plist sc"><table class="' + kind + '"><tbody>' + body + '</tbody></table></div>';
+        const head = host.firstElementChild, list = host.lastElementChild, tb = list.firstElementChild;
+        /* the total's badge is a label column of its own, wider than a tile */
+        evenCols(tb, [host.clientWidth < 900 ? 128 : 185, Math.round(Math.max(host.clientWidth < 900 ? 104 : 164,Math.min(200, host.clientWidth * 0.12)))],BLOCKS.flatMap(b => [GRPCOL(b.id)].concat(b.ins.map(() => false))), 28);
+        head.prepend(tb.querySelector('colgroup').cloneNode(true)); head.style.tableLayout = 'fixed'; head.style.width = tb.style.width;
+        list.scrollTop = at;
+        head.querySelectorAll('[data-k]').forEach(e => e.addEventListener('click', () => { const k = e.dataset.k; if (key === k) dir = -dir; else { key = k; dir = k === 'name' ? 1 : -1; } draw(); }));
       };
       host.addEventListener('mousemove', ev => { const el = ev.target.closest && ev.target.closest('[data-tt]'); if (!el) { hideTip(); return; } const r = cur[+el.closest('tr').dataset.i], t = el.dataset.tt;
         showTip(ev, t === 'gar' ? playerBars(r, null) : t.startsWith('c:') ? playerBars(r, t.slice(2)) : inputTip(r, t.slice(2))); });
@@ -1959,6 +1866,56 @@
   const slotMoves = slot => slot.ip.position !== slot.oop.position;
   const slotLabel = slot => slot.ip.position + (slotMoves(slot) ? '\u2192' + slot.oop.position : '');
   const slotRoles = slot => slot.ip.role === slot.oop.role ? slot.ip.role : slot.ip.role + ' / ' + slot.oop.role;
+/* 54_page_rankings.js: Page: Ranked Bars, a library table with the net from-the-middle bar and each category under its own small bar. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope. Components: see ../AGENTS.md.) */
+  /* From-the-middle scale, the same size either side of zero. */
+  const midScale = vals => { const m = (Math.max(0, ...vals.map(Math.abs)) || 0.1) * 1.04; return d3.scaleLinear().domain([-m, m]).range([0, 100]); };
+  PAGE.rankings = function (v) {
+      const K4 = ['gs', 'gc', 'gp', 'gg'], KN = { gs: ['Scoring', 'Score'], gc: ['Creating', 'Create'], gp: ['Preventing', 'Prev'], gg: ['Keeper', 'GK'] };
+      const rows = CLUB.slice().sort((a, b) => b.gar - a.gar), catPct = (r, c) => r.grp !== 'GK' && c === 'gg' ? null : grpPct(r, c);
+      const st = { ord: 'grp' }, pst = { key: 'gar', dir: -1 };
+      const fb = filterBar(st, [{ k: 'ord', label: 'Order', opts: [['grp', 'By Position'], ['all', 'All Together']] }]);
+      v.innerHTML = cardPage('Ranked Bars', 'Goals Above Replacement per 90 for every ' + esc(META.club) + ' player, best first. Right is better; * = under ' + f0(META.min_minutes) + ' minutes.', [{ snap: 'page', filters: fb.html, cls: 'fill tgrid sqd', body: '<div class="sqh"></div>' }]);
+      const host = v.querySelector('.sqh'), net = midScale(rows.map(r => r.gar)), parts = midScale(rows.flatMap(r => K4.filter(c => catPct(r, c) != null).map(c => r[c])));
+      const two = (l, s) => '<span class="lg">' + l + '</span><span class="sm">' + s + '</span>';
+      const nameCell = r => '<b>' + esc(r.name) + (r.low ? '&nbsp;*' : '') + '</b><small>' + esc(r.pos) + ' &middot; ' + f0(r.min) + ' min</small>';
+      const total = r => r.pct == null ? numWell(s2(r.gar)) : tierBadge(r.pct, s2(r.gar), 'data-tt="gar"');
+      const catCell = (r, c) => { const p = catPct(r, c); return p == null ? '<td class="st">&ndash;</td>' : '<td class="st" data-tt="' + c + '"><span class="sqv">' + numWell(s2(r[c])) + teamBar(parts, r[c], qTier(p), '') + '</span></td>'; };
+      const az = rows.map(r => r.name).sort((a, b) => a.localeCompare(b));
+      const data = r => ' data-name="' + az.indexOf(r.name) + '" data-gar="' + r.gar + '"' + K4.map(c => catPct(r, c) == null ? '' : ' data-' + c + '="' + r[c] + '"').join('');
+      const tr = (r, i) => '<tr data-i="' + i + '"' + data(r) + '><td class="nm">' + nameCell(r) + '</td><td class="rk">' + total(r) + '</td>' +
+        '<td class="bars" data-tt="gar">' + teamBar(net, r.gar, qTier(r.pct == null ? 50 : r.pct), ' thick') + '</td>' + K4.map(c => catCell(r, c)).join('') + '</tr>';
+      /* the chosen heading survives a redraw */
+      let nar = false, box = null, cur = rows, key = 'gar', dir = -1;
+      const drawPhone = () => {
+        const cols = [['gar', 'Above', r => tierTd(r.pct, s2(r.gar), 'gar', ''), r => r.gar]].concat(K4.map(c => [c, { gs: 'Score', gc: 'Create', gp: 'Prevent', gg: 'Keeper' }[c],
+          r => tierTd(catPct(r, c), s2(r[c]), c, ''), r => catPct(r, c) == null ? null : r[c]]));
+        cur = phoneTable(box, { rows, name: r => [esc(r.name) + (r.low ? ' *' : ''), esc(r.pos) + ' &middot; ' + f0(r.min) + ' min'], cols, st: pst, redraw: drawPhone, order: GROUPS.slice().reverse(), color: grpColor, group: st.ord === 'grp' ? r => r.grp : null });
+      };
+      /* the wide table: by position, the groups back to front, each under its own heading row and best first */
+      const drawWide = () => {
+        const grouped = st.ord === 'grp', order = GROUPS.slice().reverse();
+        const rs = cur = grouped ? rows.slice().sort((a, b) => order.indexOf(a.grp) - order.indexOf(b.grp) || b.gar - a.gar) : rows;
+        /* by position, every group is a body of its own after its heading's, so sorting stays within the group */
+        const ghead = g => '<tbody class="sep"><tr class="ghead"><td colspan="' + (3 + K4.length) + '" style="--gc:' + grpColor(g) + '"><b>' + esc(g) + '</b><span>' + rs.filter(q => q.grp === g).length + ' players</span></td></tr></tbody>';
+        const body = !grouped ? '<tbody>' + rs.map(tr).join('') + '</tbody>' :
+          order.filter(g => rs.some(r => r.grp === g)).map(g => ghead(g) + '<tbody>' + rs.map((r, i) => r.grp === g ? tr(r, i) : '').join('') + '</tbody>').join('');
+        const th = (cls, inner) => '<th class="' + cls + '">' + inner + '</th>';
+        /* two tables with the same column widths: the headings sit outside the scrolling box */
+        /* the widths come from the columns: a group heading row leads the body, so no row of cells can set them */
+        const cols = '<colgroup><col class="nm"><col class="rk"><col class="bars">' + K4.map(() => '<col class="st">').join('') + '</colgroup>';
+        box.innerHTML = '<table class="table ptb">' + cols + '<thead><tr>' + th('nm', sortKey('name', 'Player', 1)) + th('rk', sortKey('gar', two('Above Repl.', 'Above'), -1)) + th('bars', 'Above Replacement per 90') +
+          K4.map(c => th('st', sortKey(c, two(KN[c][0], KN[c][1]), -1))).join('') + '</tr></thead></table><div class="plist sc"><table class="table ptb">' + cols + body + '</table></div>';
+        const head = box.firstElementChild, list = box.lastElementChild;
+        [...list.firstElementChild.tBodies].filter(b => !b.classList.contains('sep')).forEach(b => tableSort({ tHead: head.tHead, tBodies: [b], querySelectorAll: q => head.querySelectorAll(q) }, key, dir, (k, d) => { key = k; dir = d; }));
+        list.addEventListener('scroll', () => list.style.setProperty('--top', Math.min(14, list.scrollTop) + 'px'), { passive: true });
+      };
+      const draw = () => { host.innerHTML = '<div class="' + (nar ? 'sqs sc' : 'ptw sqt rkt') + '"></div>'; box = host.firstElementChild; if (nar) drawPhone(); else drawWide(); };
+      host.addEventListener('mousemove', ev => { const el = ev.target.closest && ev.target.closest('[data-tt]'); if (!el) { hideTip(); return; } const r = cur[+el.closest('tr').dataset.i], t = el.dataset.tt;
+        showTip(ev, playerBars(r, t === 'gar' ? null : t)); });
+      host.addEventListener('mouseleave', hideTip);
+      fb.bind(v, draw);
+      let w0 = 0; const fit = el => { if (el.clientWidth === w0) return; w0 = el.clientWidth; nar = cardW(el) <= 620; draw(); }; fit(host); mount(host, fit);
+  };
 /* 54_page_repl_teams.js: Pages: Replacement Strips, Profile Bars. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   PAGE.replacement = function (v) {
       const st = { grp: 'All', view: 'raw', axis: 'shared' };
@@ -1969,7 +1926,7 @@
   PAGE.profiles = function (v) {
       const st = { grp: 'All', sort: 'pos' };
       const fb = filterBar(st, [POSF, { k: 'sort', label: 'Sort', opts: [['pos', 'Position'], ['pct', 'Percentile'], ['min', 'Minutes'], ['name', 'Name']] }], rampStrip());
-      v.innerHTML = '<div class="page k pfpg">' + ph('Profile Bars', 'Each input as a percentile in the position. The line is the 50th; the grey number is per 90; * = under ' + f0(META.min_minutes) + ' minutes.') + fb.html + fillCard('profgrid') + '</div>';
+      v.innerHTML = '<div class="page k pfpg">' + ph('Profile Bars', 'Each input as a percentile in the position. The line is the 50th; the last number is per 90; * = under ' + f0(META.min_minutes) + ' minutes.') + fb.html + fillCard('profgrid') + '</div>';
       const host = v.querySelector('.profgrid');
       const draw = () => {
         const rs = CLUB.filter(r => grpHas(st, r.grp)).sort((a, b) => st.sort === 'name' ? a.name.localeCompare(b.name) : st.sort === 'min' ? b.min - a.min : st.sort === 'pct' ? (b.pct == null ? 50 : b.pct) - (a.pct == null ? 50 : a.pct) : (GROUPS.indexOf(b.grp) - GROUPS.indexOf(a.grp)) || b.gar - a.gar);
@@ -1995,7 +1952,7 @@
   const teamBarTip = (all, r, unit) => {
     const vals = teamBarVals(all, 'total'), p = r.total == null ? null : teamPct(r.total, vals), t = p == null ? null : teamTier(p);
     return tipBox({ title: esc(clubName(r)), sub: 'Contribution vs League Average ' + unit,
-      hero: t ? tipHero(s2(r.total), { t, p }, nthP(teamBarRank(vals, r.total)) + ' of ' + vals.length + ' clubs') : '', scale: t ? tipBar(p, t) : '', table: true,
+      hero: t ? tipHero(s2(r.total), { t, p }, nthP(teamBarRank(vals, r.total)) + ' of ' + vals.length + ' clubs') : '', scale: t ? tipBar(p, t) : '',
       rows: COMPS.filter(c => r[c[0]] != null).map(c => ({ n: c[1], d: r[c[0]], c: T.palette[c[2]] })),
       note: r.lineup ? (r.club ? 'Sum of the eleven players&rsquo; per-90 rates from Squad Planner.' : 'Sum of the per-90 rates of the highest-minute keeper and ten highest-minute outfield players.') :
         'Scaled to 990 minutes so clubs with different minutes compare.' });
@@ -2210,7 +2167,7 @@
 
     const figures = rep => {
       const mean = list => list.length ? d3.mean(list, i => pctAt(CLUB[i], rep.g)) : null;
-      return { ...rep, deep: [], inXI: [], startPct: mean(rep.starters), backPct: mean(rep.bench) };
+      return { ...rep, startPct: mean(rep.starters), backPct: mean(rep.bench) };
     };
     function report(g, slots, target, slot) {
       const starters = slots.map(k => xi[k]).filter(i => i != null);
@@ -2223,7 +2180,6 @@
       tactic, move, unavailable, designated,
       primaryOf: i => order[i]?.[0], playerAt: k => xi[k],covers: k => cover[k], benchAt: n => bench[n], benchSlots: () => bench.length,
       tier: i => xi.includes(i) ? 'xi' : bench.includes(i) ? 'bench' : 'others', slotOf: i => xi.indexOf(i),
-      groupOf: i => xi.includes(i) ? slotGroup(tactic, xi.indexOf(i)) : homeGroup(CLUB[i]), cover: () => [],
       flags: flagsOf,
       /* changes is [[player, kind, on], ...], taken as one step; a status replaces the other one of its set */
       setFlags(changes) {
@@ -2275,9 +2231,8 @@
       })
     };
   }
-/* 55_squad_plan.js: Squad Planner draft: starter per tactic slot; everyone else is in the pool,
-   bench size and backup targets per group. Commit stores plan format 3 (18_lineup_model.js). */
-  const TIER_NAMES = { xi: 'Starting XI', bench: 'Bench', deep: 'Deep cover', others: 'Others', out: 'Unavailable' };
+/* 55_squad_plan.js: what the Squad Planner starts from: the committed plan (format 3, 18_lineup_model.js) fitted to the tactic.
+   The page's own record of where players are is 55_squad_board.js. */
   const homeGroup = r => r.exportGroup || r.grp;
   const planSlots = () => META.slots || { GK: [1, 1], CB: [2, 1], 'FB/WB': [2, 2], 'CM/DM': [2, 2], 'Wide/AM': [3, 2], ST: [1, 1] };
   /* First-run XI for the Morton save (its tactic at the time the planner was built), used only when nothing is saved. */
@@ -2308,68 +2263,7 @@
     const targets0 = Object.fromEntries(GROUPS.map(g => [g, Number.isInteger(savedPlan.backups?.[g]) ? savedPlan.backups[g] : (planSlots()[g] || [0, 0])[1]]));
     const bench0 = Number.isInteger(savedPlan.benchSlots) ? savedPlan.benchSlots : d3.sum(GROUPS, g => targets0[g]);
 
-    let s;
-    const reset = () => { s = { xi: xi0.slice(), benchSlots: bench0, targets: { ...targets0 } }; };
-    reset();
-    const base = JSON.stringify(s);
-    const slotOf = i => s.xi.indexOf(i);
-    const groupOf = i => slotOf(i) >= 0 ? slotGroup(tactic, slotOf(i)) : homeGroup(CLUB[i]);
-    const starters = () => s.xi.filter(i => i != null).map(i => CLUB[i]);
-    /* Where a player is follows from the placements alone, so nobody can count somewhere they are not shown. The page has no bench or
-       cover placements yet; when it does, they are added here as their own slot lists. */
-    const tierOfPlayer = i => slotOf(i) >= 0 ? 'xi' : 'others';
-    const benchCount = () => 0;
-
-    function start(i, n) {
-      if (!fits(i, n) || s.xi[n] === i) return false;
-      const from = slotOf(i);
-      if (from >= 0) s.xi[from] = s.xi[n];
-      s.xi[n] = i;
-      return true;
-    }
-    const coversGroup = () => false;
-    function snapshot() {
-      const id = i => playerId(CLUB[i]);
-      return {
-        version: 3, xi: s.xi.map(i => i == null ? null : id(i)),
-        tiers: {}, cover: {},
-        benchSlots: s.benchSlots, backups: { ...s.targets },
-        groups: Object.fromEntries(s.xi.flatMap((i, n) => i != null && slotGroup(tactic, n) !== homeGroup(CLUB[i]) ? [[id(i), slotGroup(tactic, n)]] : [])),
-        tacticSig: tacticSig(tactic)
-      };
-    }
-    return {
-      tactic, start, coversGroup, slotOf, groupOf, starters, benchCount, fits,
-      playerAt: n => s.xi[n], tier: tierOfPlayer, cover: () => [],
-      clear() { s.xi.fill(null); }, benchSlots: () => s.benchSlots, target: g => s.targets[g],
-      startersNeeded: g => tactic.slots.filter((_, n) => slotGroup(tactic, n) === g).length,
-      setTarget(g, d) { s.targets[g] = Math.max(0, Math.min(6, s.targets[g] + d)); },
-      adjustBench(d) { s.benchSlots = Math.max(0, Math.min(CLUB.length, s.benchSlots + d)); },
-      changed: () => JSON.stringify(s) !== base,
-      cancel: reset,
-      /* Committed plan whose slots no longer match the tactic: the slot numbers whose positions changed. */
-      changedSlots: () => {
-        if (!savedPlan.tacticSig || savedPlan.tacticSig === tacticSig(tactic)) return [];
-        const old = savedPlan.tacticSig.split(',');
-        return tactic.slots.flatMap((slot, n) => old[n] === slot.ip.position + '/' + slot.oop.position ? [] : [n]);
-      },
-      commit() {
-        if (s.xi.some(i => i == null)) return 'Fill all eleven starting slots before committing.';
-        if (benchCount() > s.benchSlots) return 'The bench holds ' + benchCount() + ' players but has ' + s.benchSlots + ' places.';
-        const next = snapshot();
-        if (!store.get(tacticKey)) store.set(tacticKey, { name: tactic.name, slots: tactic.slots });
-        store.set(lineupKey, next);
-        if (JSON.stringify(store.get(lineupKey)) !== JSON.stringify(next)) return 'Your browser could not save the plan.';
-        location.reload();
-        return '';
-      },
-      exportSetup: () => ({
-        format: 'fm27-squad-planner', version: 3, club: META.club, sourceExport: META.export, draft: JSON.stringify(s) !== base,
-        tactic: { name: tactic.name, slots: tactic.slots }, benchSlots: s.benchSlots, backupTargets: { ...s.targets },
-        players: CLUB.map((r, i) => ({ id: playerId(r), name: r.name, tier: tierOfPlayer(i), slot: slotOf(i) >= 0 ? tactic.slots[slotOf(i)].ip.position : null,
-          group: groupOf(i), cover: [] }))
-      })
-    };
+    return { tactic, fits, playerAt: n => xi0[n], benchSlots: () => bench0, target: g => targets0[g] };
   }
 
   /* After a tactic change, keep each committed starter in its slot and move their stored group to the slot's new group. */
@@ -2395,9 +2289,9 @@
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-/* 56_page_grid_needs.js: Pages: Team Percentile Grid, Positional Needs, Targets. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
+/* 56_page_grid_needs.js: Pages: Team Percentile Grid. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   PAGE.teamgrid = function (v) {
-      /* Team Percentile Grid: every club on each category and each input of the formula, filled with the club tier colour (bell curve fitted to the clubs, see teamPct). */
+      /* Team Percentile Grid: every club on each category and each input of the formula, coloured by the club tier (bell curve fitted to the clubs, see teamPct). */
       const BLOCKS = [
         { id: 'gs', n: 'Scoring', ins: [['score', 'Goals']] },
         { id: 'gc', n: 'Creating', ins: [['xa', 'Expected assists'], ['pr', 'Progressive passes'], ['drb', 'Dribbles'], ['pl', 'Possession lost']] },
@@ -2410,11 +2304,11 @@
         return { ...t, v };
       });
       const SL = { 'c:total': 'Contribution vs League Average', 'c:gs': 'Scoring', 'c:gc': 'Creating', 'c:gp': 'Preventing', 'c:gg': 'Keeper' }; BLOCKS.forEach(b => b.ins.forEach(q => { SL['i:' + q[0]] = q[1]; }));
-      let key = 'c:total', dir = -1, cur = [], nar = null, tight = false;
+      let key = 'c:total', dir = -1, cur = [], nar = null, tight = false, short = false;
       /* Narrow cards show one group of columns at a time (st.view); wide ones show them all and hide the choice. */
       const fb = filterBar(st, [{ k: 'view', label: 'Show', opts: [['all', 'All Categories']].concat(BLOCKS.map(b => [b.id, b.n + ' in Detail'])) }]);
       const NCOL = () => st.view === 'all' ? [['c:total', 'Total']].concat(BLOCKS.map(b => ['c:' + b.id, b.id === 'gp' ? 'Prevent' : b.id === 'gc' ? 'Create' : b.id === 'gs' ? 'Score' : b.n])) : BLOCKS.filter(b => b.id === st.view).flatMap(b => [['c:' + b.id, 'Overall']].concat(b.ins.map(q => ['i:' + q[0], INSHORT[q[0]]])));
-      v.innerHTML = cardPage('Team Percentile Grid', teamSub(TEAM_KEEPER_NOTE + ' Input columns show percentiles for the weighted actions.'), [{ snap: 'page', filters: fb.html, legend: tierRamp(), rotate: 'all 18 columns', cls: 'fill tgrid', body: '<div class="sqs"></div>' }]);
+      v.innerHTML = cardPage('Team Percentile Grid', teamSub(TEAM_KEEPER_NOTE + ' Input columns show percentiles for the weighted actions.'), [{ snap: 'page', filters: fb.html, legend: tierRamp(), rotate: 'all 18 columns', cls: 'fill tgrid', body: '<div class="sqs pgw"></div>' }]);
       const host = v.querySelector('.sqs');
       const draw = () => {
         const R = rows(), N = R.length, col = k => R.flatMap(r => r.v[k] == null ? [] : [r.v[k]]), cells = {};
@@ -2422,154 +2316,45 @@
         const pc = (r, k) => teamPct(r.v[k], cells[k]), rank = (r, k) => 1 + R.filter(q => q.v[k] > r.v[k]).length;
         const cmp = (a, b) => key === 'name' ? dir * a.team.localeCompare(b.team) : key === 'min' ? dir * (a.minutes - b.minutes) : a.v[key] == null ? (b.v[key] == null ? 0 : 1) : b.v[key] == null ? -1 : dir * (a.v[key] - b.v[key]);
         const rs = cur = R.slice().sort(cmp);
-        const ar = k => k === key ? (dir < 0 ? ' \u25BC' : ' \u25B2') : '', on = k => k === key ? 'on' : '';
-        const sp = (k, t) => '<span data-k="' + k + '" class="' + on(k) + '">' + t + ar(k) + '</span>', th = (k, t, c) => '<th data-k="' + k + '" class="' + (c || '') + ' ' + on(k) + '">' + t + ar(k) + '</th>';
-        let h1 = '<tr><th rowspan="2" class="two l">' + sp('name', 'Club') + '<span class="sep">/</span>' + sp('min', 'Minutes') + '</th><th rowspan="2" class="' + on('c:total') + '" data-k="c:total">' + (tight ? 'Total' : 'Contribution vs League Average') + ar('c:total') + '</th>', h2 = '<tr>';
-        BLOCKS.forEach(b => { h1 += '<th colspan="' + (b.ins.length + 1) + '" class="gh gb" style="--gc:' + T.palette[{ gs: 'score', gc: 'create', gp: 'prevent', gg: 'keeper' }[b.id]] + '">' + b.n + '</th>'; h2 += th('c:' + b.id, tight ? 'All' : 'Overall', 'gb') + b.ins.map(q => th('i:' + q[0], tight ? INSHORT[q[0]] : q[1])).join(''); });
+        const sp = (k, t) => gridKey(k, t, key, dir), th = (k, t, c) => '<th class="' + (c || '') + '">' + sp(k, t) + '</th>';
+        let h1 = '<tr><th rowspan="2" class="nm">' + sp('name', 'Club') + sp('min', 'Minutes') + '</th><th rowspan="2" class="tot">' + sp('c:total', tight ? 'Total' : 'Contribution vs League Average') + '</th>', h2 = '<tr>';
+        BLOCKS.forEach(b => { h1 += '<th colspan="' + (b.ins.length + 1) + '" class="gh gb" style="--gc:' + GRPCOL(b.id) + '">' + b.n + '</th>'; h2 += th('c:' + b.id, tight ? 'All' : 'Overall', 'gb') + b.ins.map(q => th('i:' + q[0], short ? INSHORT[q[0]] : q[1])).join(''); });
         h1 += '</tr>'; h2 += '</tr>';
-        const cell = (r, k, cls) => { if (r.v[k] == null) return '<td class="sqn">&ndash;</td>'; const p = pc(r, k), t = teamTier(p); return '<td class="sqn fill ' + (cls || '') + '" data-tt="' + k + '" style="background:' + t.bg + ';color:' + t.fg + '">' + Math.round(p) + '</td>'; };
+        const cell = (r, k, cls) => { if (r.v[k] == null) return gridCell(null, '', k, cls); const p = pc(r, k); return gridCell(teamTier(p), Math.round(p), k, cls); };
+        const tr = (r, i, inner) => '<tr data-i="' + i + '"' + (r.club ? ' class="mine"' : '') + '>' + inner + '</tr>';
+        /* the total is the main tier badge: the tier name and the percentile */
+        const total = r => { if (r.total == null) return cell(r, 'c:total', 'tot'); const p = pc(r, 'c:total');
+          return '<td class="tot">' + mainBadge(teamTier(p), Math.round(p), ' data-tt="c:total"') + '</td>'; };
         if (nar) {
           const cols = NCOL();
-          host.innerHTML = '<table class="sq sq2 tg tgn numt"><thead><tr>' + th('name', 'Club', 'l') + cols.map(q => th(q[0], q[1])).join('') + '</tr></thead><tbody>' +
-            rs.map((r, i) => '<tr data-i="' + i + '"' + (r.club ? ' class="mine"' : '') + '><td class="l">' + esc(clubName(r)) + '</td>' + cols.map(q => cell(r, q[0])).join('') + '</tr>').join('') + '</tbody></table>';
-        } else host.innerHTML = '<table class="sq sq2 tg numt evg"><thead>' + h1 + h2 + '</thead><tbody>' + rs.map((r, i) => '<tr data-i="' + i + '"' + (r.club ? ' class="mine"' : '') + '><td class="l"><span class="pn">' + esc(clubName(r)) + '<small>' + r.n + ' players &middot; ' + f0(r.minutes) + ' min</small></span></td>' + cell(r, 'c:total', 'gb') +
-          BLOCKS.map(b => cell(r, 'c:' + b.id, 'gb') + b.ins.map(q => cell(r, 'i:' + q[0])).join('')).join('') + '</tr>').join('') + '</tbody></table>';
+          host.innerHTML = '<table class="table pgt nar"><thead><tr>' + th('name', 'Club', 'nm') + cols.map(q => th(q[0], q[1], q[0] === 'c:total' ? 'tot' : '')).join('') + '</tr></thead><tbody>' +
+            rs.map((r, i) => tr(r, i, '<td class="nm"><b>' + esc(clubName(r)) + '</b></td>' + cols.map(q => q[0] === 'c:total' ? total(r) : cell(r, q[0])).join(''))).join('') + '</tbody></table>';
+        } else host.innerHTML = '<table class="table pgt' + (tight ? ' tight' : '') + '"><thead>' + h1 + h2 + '</thead><tbody>' + rs.map((r, i) => tr(r, i, '<td class="nm"><b>' + esc(clubName(r)) + '</b><small>' + r.n + ' players &middot; ' + f0(r.minutes) + ' min</small></td>' + total(r) +
+          BLOCKS.map(b => cell(r, 'c:' + b.id, 'gb') + b.ins.map(q => cell(r, 'i:' + q[0])).join('')).join(''))).join('') + '</tbody></table>';
         host.querySelectorAll('[data-k]').forEach(e => e.addEventListener('click', () => { const k = e.dataset.k; if (key === k) dir = -dir; else { key = k; dir = k === 'name' ? 1 : -1; } draw(); }));
         /* on phones the rows share the height that is left, whatever way the phone is held */
-        const room = snapRoom(host), tb = host.firstElementChild; tb.classList.toggle('fit', room > 0);
-        if (room) { tb.classList.toggle('tgs', !nar); tb.classList.toggle('low', (room - 60) / N < 39); }
-        if (nar) evenCols(tb, [Math.round(host.clientWidth * 0.27)], NCOL().map(() => false), 30);
-        else evenCols(tb, [room ? 134 : tight ? 160 : 200], ['transparent'].concat(BLOCKS.flatMap(b => [GRPCOL(b.id)].concat(b.ins.map(() => false)))), 28);
+        const room = snapRoom(host), tb = host.firstElementChild;
+        if (room) tb.classList.toggle('low', (room - 60) / N < 39);
+        /* the total's badge is a label column of its own, wider than a tile */
+        const bw = (share, min) => Math.round(Math.max(min, Math.min(200, host.clientWidth * share)));
+        if (nar) { const tot = st.view === 'all'; evenCols(tb, [Math.round(host.clientWidth * 0.27)].concat(tot ? [bw(0.25, 84)] : []), NCOL().slice(tot ? 1 : 0).map(() => false), 30); }
+        else evenCols(tb, [room ? 134 : tight ? 160 : 200, bw(0.12, 108)],BLOCKS.flatMap(b => [GRPCOL(b.id)].concat(b.ins.map(() => false))), 28);
         if (room) evenRows(tb, N, room, 15, 90);
-        else { tb.classList.add('fitd'); evenRows(tb, N, host.clientHeight - 2, 40, 96); }
+        else evenRows(tb, N, host.clientHeight - 2, 40, 96);
         host._ctx = { R, cells, rank };
       };
       host.addEventListener('mousemove', ev => { const el = ev.target.closest && ev.target.closest('[data-tt]'); if (!el) { hideTip(); return; } const r = cur[+el.closest('tr').dataset.i], k = el.dataset.tt, cx = host._ctx;
         showTip(ev, tierTip(r.v[k], cx.cells[k], cx.rank(r, k), 'per 990 minutes', clubName(r), SL[k])); });
       host.addEventListener('mouseleave', hideTip);
       fb.bind(v, () => { key = st.view === 'all' ? 'c:total' : 'c:' + st.view; dir = -1; draw(); });
-      let size = ''; mount(host, el => { const s = el.clientWidth + 'x' + innerHeight + (document.fonts ? document.fonts.status : ''); if (s === size) return; size = s; const cw = cardW(el); nar = cw <= 620; tight = cw < 970; draw(); });
+      let size = ''; mount(host, el => { const s = el.clientWidth + 'x' + innerHeight + (document.fonts ? document.fonts.status : ''); if (s === size) return; size = s; const cw = cardW(el); nar = cw <= 620; tight = cw < 970; short = cw < 1400 /* columns too narrow for the full input names */; draw(); });
   };
-  PAGE.targets = function (v) {
-      /* Targets: league players for the club to look at, with availability (transfer list, loan list), cost, wage, wage demand and contract. */
-      const st = { grp: 'All', avail: 'listed', age: 'all', key: 'pct', dir: -1 };
-      const AGES = [['all', 'All Ages', () => true], ['u21', '21 and Under', a => a <= 21], ['mid', '22 to 28', a => a >= 22 && a <= 28], ['old', '29 and Over', a => a >= 29]];
-      const expTxt = r => r.exp || '&ndash;';
-      const money = x => x == null ? null : x >= 1e6 ? '$' + d3.format('.1f')(x / 1e6) + 'M' : '$' + d3.format('.1f')(x / 1000) + 'K';  /* one decimal always, so a column lines up */
-      const rng = (lo, hi) => lo == null ? null : (hi != null && hi !== lo ? money(lo) + ' to ' + money(hi) : money(lo));
-      const pool = D.filter(r => !r.club && (r.eligible || r.ts === 'Listed' || r.ls === 'Listed' || r.ending));
-      pool.forEach(r => { r._pc = posPct(r); r._v = vfm(r); r._vp = vfmPct(r); r._cost = r.ts === 'Listed' && r.asklo != null ? r.asklo : r.tvlo != null ? r.tvlo : null; });
-      const isT = r => r.ts === 'Listed', isL = r => r.ls === 'Listed';
-      const AV = [['listed', 'Transfer or Loan Listed', r => isT(r) || isL(r)], ['transfer', 'Transfer Listed', isT], ['loan', 'Loan Listed', isL], ['ending', 'Contract Ends This Season', r => r.ending], ['any', 'Any Player', () => true]];
-      const dem = r => r.wdlo == null ? '' : '<small>asks ' + rng(r.wdlo, r.wdhi) + '</small>';
-      const avl = r => (isT(r) ? '<span class="avl t">Transfer Listed</span>' : '') + (isL(r) ? '<span class="avl l">Loan Listed</span>' : '') + (r.ls === 'Unavailable' && !isL(r) ? '<span class="avl n">Loan Unavailable</span>' : '') + (r.nfs ? '<span class="avl n">Not for Sale</span>' : '') + (r.ol ? '<span class="avl n">On Loan From ' + esc(r.ol) + '</span>' : '');
-      const costTxt = r => isT(r) && r.asklo != null ? '<b>' + rng(r.asklo, r.askhi) + '</b><small>asking price</small>' : r.tvlo != null ? rng(r.tvlo, r.tvhi) + '<small>transfer value</small>' : r.nfs ? '&ndash;' : '<span class="mute">Unknown</span>';
-      Object.assign(st, { view: 'sum' }); const pst = { key: 'pct', dir: -1 };
-      const fb = filterBar(st, [{ k: 'view', label: 'Show', opts: [['sum', 'Rating and Cost'], ['deal', 'Wage and Contract']], phone: 'up' }, POSF, { k: 'avail', label: 'Availability', opts: AV.map(a => [a[0], a[1]]) }, { k: 'age', label: 'Age', opts: AGES.map(a => [a[0], a[1]]) }]);
-      v.innerHTML = cardPage('Targets', 'League players by position percentile, with availability, cost and wage. Value for Money sets contribution against wage.', [{ snap: 'page', filters: fb.html, legend: rampStrip(), rotate: 'it all at once', cls: 'fill tgts', body: '<div class="sqs sc"></div>' }]);
-      const host = v.querySelector('.sqs'); let cur = [];
-      let nar = false;
-      const draw = () => {
-        const f = AV.find(a => a[0] === st.avail)[2], okAge = AGES.find(a => a[0] === st.age)[2], rows = pool.filter(r => grpHas(st, r.grp) && f(r) && (st.age === 'all' || (r.age != null && okAge(r.age))));
-        if (nar) { const C = { sum: [['pct', 'Percentile', r => tierTd(r._pc, Math.round(r._pc), 'p', ''), r => r._pc], ['vfm', 'Value', r => tierTd(r._vp, s2(r._v), 'v', ''), r => r._v], ['cost', 'Cost', r => numTd(r._cost == null ? null : money(r._cost) + '<small>' + (isT(r) && r.asklo != null ? 'asking' : 'from') + '</small>'), r => r._cost == null ? null : -r._cost]],
-            deal: [['wage', 'Wage', r => numTd(r.wlo == null ? null : money(wageMid(r))), r => wageMid(r)], ['dem', 'Wants', r => numTd(r.wdlo == null ? null : money(r.wdlo) + '<small>to ' + money(r.wdhi) + '</small>'), r => r.wdlo], ['exp', 'Ends', r => numTd(r.exp || null), r => r.exp]] };
-          if (!C[st.view].some(c => c[0] === pst.key) && pst.key !== 'name') { pst.key = C[st.view][0][0]; pst.dir = -1; }
-          cur = phoneTable(host, { rows, name: r => [esc(r.name) + (r.eligible ? '' : ' *'), [isT(r) ? 'For sale' : '', isL(r) ? 'Loan' : ''].filter(Boolean).concat(esc(r.pos), r.age == null ? [] : r.age).join(' &middot; ')], cols: C[st.view], st: pst, redraw: draw, lead: host.clientWidth < 310 ? 0.37 : 0.42, empty: 'No players match these filters.' }); return; }
-        const kf = { name: r => r.name, age: r => r.age, pct: r => r._pc, vfm: r => r._v, wage: r => wageMid(r), exp: r => r.exp, cost: r => r._cost }[st.key];
-        const cmp = (a, b) => { const x = kf(a), y = kf(b); if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1; return (typeof x === 'string' ? st.dir * x.localeCompare(y) : st.dir * (x - y)) || b._pc - a._pc; };
-        const rs = cur = rows.slice().sort(cmp);
-        const ar = k => k === st.key ? (st.dir < 0 ? ' \u25BC' : ' \u25B2') : '', on = k => k === st.key ? 'on' : '';
-        const th = (k, t, c) => '<th data-k="' + k + '" class="' + (c || '') + ' ' + on(k) + '">' + t + ar(k) + '</th>';
-        const tile = (pc, tt, i, txt) => tierTd(pc, txt, tt);
-        host.innerHTML = '<table class="sq sq2 tg tgt"><thead><tr>' + th('name', 'Player', 'l') + th('age', 'Age', 'nr') + th('pct', 'Position Percentile', 'nr') + th('vfm', 'Value for Money', 'nr') + th('wage', 'Wage a Year', 'nr') + th('exp', 'Contract Ends') + th('av', 'Availability', 'l') + th('cost', 'Cost', 'nr') + '</tr></thead><tbody>' +
-          (rs.length ? rs.map((r, i) => '<tr data-i="' + i + '"><td class="l"><span class="pn">' + esc(r.name) + (r.eligible ? '' : ' *') + '<small>' + esc(r.pos) + ' &middot; ' + esc(r.team) + ' &middot; ' + f0(r.min) + ' min</small></span></td>' +
-            '<td class="sqn tp nr">' + (r.age == null ? '&ndash;' : r.age) + '</td>' + tile(r._pc, 'p', i, nthP(r._pc)) + tile(r._vp, 'v', i, r._v == null ? '' : s2(r._v) + ' <small>' + nthP(r._vp) + '</small>') +
-            '<td class="sqn tp nr">' + (r.wlo == null ? '&ndash;' : money(wageMid(r))) + dem(r) + '</td><td class="sqn tp">' + expTxt(r) + (r.ct === 'Month To Month' ? '<small>month to month</small>' : '') + '</td><td class="l tp avc">' + (avl(r) || '<span class="mute">&ndash;</span>') + '</td><td class="sqn tp nr">' + costTxt(r) + '</td></tr>').join('') :
-            '<tr><td colspan="8" class="mute tp" style="padding:24px">No players match these filters.</td></tr>') + '</tbody></table>';
-        host.querySelectorAll('[data-k]').forEach(e => e.addEventListener('click', () => { const k = e.dataset.k; if (k === 'av') return; if (st.key === k) st.dir = -st.dir; else { st.key = k; st.dir = k === 'name' || k === 'exp' || k === 'age' || k === 'wage' || k === 'cost' ? 1 : -1; } draw(); }));
-      };
-      host.addEventListener('mousemove', ev => { const el = ev.target.closest && ev.target.closest('[data-tt]'); if (!el) { hideTip(); return; } const r = cur[+el.closest('tr').dataset.i]; showTip(ev, el.dataset.tt === 'v' ? wageTip(r) : playerBars(r, null)); });
-      host.addEventListener('mouseleave', hideTip);
-      fb.bind(v, draw); let w0 = 0; const fit = el => { if (el.clientWidth === w0) return; w0 = el.clientWidth; nar = cardW(el) <= 620; draw(); }; fit(host); mount(host, fit);
-  };
-/* 56_squad_eval.js: Squad Planner evaluation: a player's percentile in any position group, the per-group needs report,
-   the draft XI against the league's lineups (centred, 42_models_dotpage.js) and the plan checks. */
-  /* Position percentile in group g. In the player's own group it is posPct; elsewhere their GAR moves by the difference in replacement level. */
+/* 56_squad_eval.js: a player's percentile in any position group. */
+  /* In the player's own group it is posPct; elsewhere their GAR moves by the difference in replacement level. */
   function pctAt(r, g) {
     if (g === r.grp) return posPct(r);
     const pool = LEAGUE.filter(q => q.grp === g);
     return pool.length ? pctRank(pool, { gar: r.gar + META.repl[r.grp].total - META.repl[g].total }, q => q.gar) : null;
-  }
-
-  function groupReport(plan, g) {
-    const all = CLUB.map((r, i) => i);
-    const natural = i => homeGroup(CLUB[i]) === g;
-    const cand = tier => all.filter(i => plan.tier(i) === tier && (natural(i) || plan.coversGroup(i, g)))
-      .sort((a, b) => Number(natural(b)) - Number(natural(a)) || (pctAt(CLUB[b], g) ?? 0) - (pctAt(CLUB[a], g) ?? 0));
-    const slots = plan.tactic.slots.map((_, n) => n).filter(n => slotGroup(plan.tactic, n) === g);
-    const starters = slots.filter(n => plan.playerAt(n) != null).map(n => plan.playerAt(n));
-    const bench = cand('bench'), deep = cand('deep');
-    const inXI = all.filter(i => plan.tier(i) === 'xi' && plan.groupOf(i) !== g && plan.coversGroup(i, g));
-    const backups = bench.concat(deep, inXI);
-    const others = all.filter(i => plan.tier(i) === 'others' && natural(i)).sort((a, b) => CLUB[b].min - CLUB[a].min);
-    const out = all.filter(i => plan.tier(i) === 'out' && natural(i));
-    const mean = list => list.length ? d3.mean(list, i => pctAt(CLUB[i], g)) : null;
-    const target = plan.target(g), missStart = slots.length - starters.length, missBack = Math.max(0, target - backups.length);
-    const flags = [];
-    if (missStart) flags.push(missStart + ' starting slot' + (missStart > 1 ? 's' : '') + ' empty');
-    if (missBack) flags.push(missBack + ' backup' + (missBack > 1 ? 's' : '') + ' short');
-    if (target && !bench.length && backups.length) flags.push('No bench cover');
-    if (backups.length && backups.every(i => inXI.includes(i))) flags.push('Covered only by starters');
-    const startPct = mean(starters), backPct = mean(bench.concat(deep));
-    return { g, slots, starters, bench, deep, inXI, backups, others, out, target, missing: missStart + missBack, flags,
-      startPct, backPct, drop: startPct != null && backPct != null ? startPct - backPct : null,
-      top: LEAGUE.filter(r => r.grp === g && !r.club).sort((a, b) => b.gar - a.gar).slice(0, 3) };
-  }
-
-  /* One tactic slot as a row of the same shape as a group row: its starter, and the group's players who can cover it
-     (their group, or a cover position set on this slot's in or out of possession position). */
-  function slotReport(plan, n, rep) {
-    const slot = plan.tactic.slots[n], codes = [slot.ip.position, slot.oop.position], i = plan.playerAt(n);
-    const can = j => j !== i && (homeGroup(CLUB[j]) === rep.g || plan.cover(j).some(p => codes.includes(p)));
-    const bench = rep.bench.filter(can), deep = rep.deep.filter(can), inXI = rep.inXI.filter(can), backups = bench.concat(deep, inXI);
-    const mean = list => list.length ? d3.mean(list, j => pctAt(CLUB[j], rep.g)) : null;
-    const startPct = i == null ? null : pctAt(CLUB[i], rep.g), backPct = mean(bench.concat(deep));
-    const flags = (i == null ? ['Starter empty'] : []).concat(backups.length ? [] : ['No cover']);
-    return { ...rep, n, slot, slots: [n], starters: i == null ? [] : [i], bench, deep, inXI, backups, others: rep.others.filter(can), out: rep.out.filter(can),
-      target: 0, missing: (i == null) + !backups.length, flags, startPct, backPct, drop: startPct != null && backPct != null ? startPct - backPct : null };
-  }
-
-  /* Draft XI as raw per-90 sums against other clubs' estimated lineups, centred on the average complete lineup. */
-  function xiReport(plan) {
-    const xs = plan.starters();
-    if (!validXI(xs)) return null;
-    const rows = centerTeamComponents(lineupTeamRows(xs).filter(t => t.n === 11));
-    const me = rows.find(t => t.club);
-    const part = k => {
-      const vals = rows.flatMap(t => t[k] == null ? [] : [t[k]]);
-      if (me[k] == null) return { k, v: null };
-      return { k, v: me[k], rank: 1 + vals.filter(x => x > me[k]).length, n: vals.length, tier: teamTier(teamPct(me[k], vals)) };
-    };
-    return { parts: ['gs', 'gc', 'gp', 'gg', 'total'].map(part), n: rows.length };
-  }
-
-  function planChecks(plan, reports) {
-    const out = [], names = list => list.map(i => surnameOf(CLUB[i].name)).join(', ');
-    const empty = plan.tactic.slots.flatMap((s, n) => plan.playerAt(n) == null ? [s.ip.position] : []);
-    if (empty.length) out.push({ bad: true, text: 'Empty starting slots: ' + empty.join(', ') + '.' });
-    if (plan.benchCount() > plan.benchSlots()) out.push({ bad: true, text: 'Bench over its limit: ' + plan.benchCount() + ' players for ' + plan.benchSlots() + ' places.' });
-    const benchGK = CLUB.some((r, i) => plan.tier(i) === 'bench' && (homeGroup(r) === 'GK'));
-    if (!benchGK) out.push({ bad: true, text: 'No goalkeeper on the bench.' });
-    const moved = plan.changedSlots();
-    if (moved.length) out.push({ bad: true, text: 'The tactic changed since this plan was committed. Check the starters at ' +
-      moved.map(n => slotLabel(plan.tactic.slots[n])).join(', ') + '.' });
-    const sole = CLUB.map((_, i) => i).filter(i => plan.tier(i) === 'xi' && reports.filter(rep => rep.backups.length === 1 && rep.backups[0] === i).length >= 2);
-    if (sole.length) out.push({ bad: true, text: names(sole) + (sole.length > 1 ? ' are' : ' is') + ' the only cover for two or more groups while starting.' });
-    const uncovered = reports.filter(rep => !rep.backups.length && rep.target).map(rep => rep.g);
-    if (uncovered.length) out.push({ bad: true, text: 'No cover at all: ' + uncovered.join(', ') + '.' });
-    const away = plan.tactic.slots.flatMap((_, n) => { const i = plan.playerAt(n); return i != null && homeGroup(CLUB[i]) !== slotGroup(plan.tactic, n) ? [i] : []; });
-    if (away.length) out.push({ bad: false, text: 'Starting outside their export position group: ' + names(away) + ' (marked *).' });
-    return out;
   }
 /* 56_squad_strength.js: the Squad Planner row header figures. Strength weights each player by expected minutes: per slot the
    starter 85%, the first backup 12%, the second 3% (an estimate until it is measured from the league exports). An empty share
@@ -2613,19 +2398,20 @@
     const starters = rep.slots.map(n => plan.playerAt(n)).filter(i => i != null).map(P); // the injured count too, until taken out by hand
     const backs = rep.bench.map(P).sort((a, b) => (at(b) ?? -1) - (at(a) ?? -1));
     const s = shareStrength(starters, backs, k, g, at), med = leagueMedian(g, k);
-    const deep = rep.bench.concat(rep.deep), miss = k - starters.length, flags = [];
+    const miss = k - starters.length, flags = [];
     if (miss) flags.push(miss > 1 ? 'No Starters' : 'No Starter');
     if (rep.slot && !rep.backups.length) flags.push('No Cover');
     if (!rep.slot && rep.bench.length < rep.target) flags.push('Not Enough Backup');
     if (rep.backups.length && !rep.bench.length && (rep.slot || rep.target)) flags.push('No Bench Cover');
     if (rep.backups.length && rep.backups.every(i => plan.slotOf(i) >= 0)) flags.push('Covered Only By Starters');
     if (rep.out.length) flags.push(rep.out.length + ' Unavailable');
-    const exp = rep.starters.concat(deep).filter(i => leaving(plan, i)).length;
+    const exp = rep.starters.concat(rep.bench).filter(i => leaving(plan, i)).length;
     if (exp) flags.push(exp + ' Expiring');
-    if (deep.length && deep.every(i => CLUB[i].low)) flags.push('Backups Unproven');
+    const unproven = rep.bench.length > 0 && rep.bench.every(i => CLUB[i].low);
+    if (unproven) flags.push('Backups Unproven');
     const mean = list => list.length && list.some(i => !CLUB[i].low) ? d3.mean(list.filter(i => !CLUB[i].low), i => CLUB[i].gar) : null;
     return { str: Math.round(s.str), gap: Math.round(s.str - med), garW: s.gar, flags,
-      startGar: starters.length ? d3.sum(starters, r => r.gar ?? 0) : null, backGar: mean(deep), fewBack: deep.length > 0 && deep.every(i => CLUB[i].low) };
+      startGar: starters.length ? d3.sum(starters, r => r.gar ?? 0) : null, backGar: mean(rep.bench), fewBack: unproven };
   }
   const statusSev = f => /No Starter|No Cover/.test(f) ? 1 : /Not Enough|No Bench|Only By/.test(f) ? 2 : /Unavailable|Expiring/.test(f) ? 3 : 4;
 /* 57_page_squad_planner.js: Squad Planner page, being rebuilt in stages: group headers, the positions laid out as a pitch (header,
@@ -2764,7 +2550,7 @@
     let t = structuredClone(committedTactic);
     v.innerHTML = '<div class="page sppg sptactic">' +
       ph('Tactic', 'Positions and roles in and out of possession. Drag a player to move them; tap one to pick a role. Players are picked in <a href="#needs">Squad Planner</a>.') +
-      '<div class="sptools"><label class="spname">Tactic name <input data-name type="text" maxlength="60"></label></div>' +
+      '<div class="sptools"><label class="spname">Tactic name <input class="field" data-name type="text" maxlength="60"></label></div>' +
       '<div class="sppending" hidden><span>Unsaved tactic changes</span><button type="button" class="spbtn primary" data-commit>Commit</button>' +
       '<button type="button" class="spbtn" data-cancel>Cancel</button></div><ul class="spchecks" hidden></ul>' +
       '<div class="spbody spmorph"><aside class="spside"><span class="spphase" role="group" aria-label="Phase shown">' +
@@ -2813,13 +2599,13 @@
       shapeEl.innerHTML = ['ip', 'oop'].map(ph => '<b class="' + (ph === show ? 'on' : '') + '">' + shapeOf(ph) + '</b>').join('<i>\u2192</i>');
       const mini = (s, ph) => {
         const o = ph === 'ip' ? 'oop' : 'ip', moved = slotMoves(s), rc = s.ip.role !== s.oop.role;
-        if (!moved && !rc) return '<span class="spmini same" title="Same in both phases">=</span>';
-        return '<span class="spmini" title="' + phaseNames[o] + ': ' + esc(roleName(s[o].position, o, s[o].role) || s[o].role || '?') + ' at ' + s[o].position + '"><i>' + (o === 'ip' ? 'In' : 'Out') + '</i>' +
-          (moved ? '<em class="spmpos">' + s[o].position + '</em>' : '') + (rc ? '<b class="spmrole">' + esc(s[o].role || '?') + '</b>' : '') + '</span>';
+        if (!moved && !rc) return '<span class="spmini same" data-ctip="Same in both phases">=</span>';
+        return '<span class="spmini" data-ctip="' + phaseNames[o] + ': ' + esc(roleName(s[o].position, o, s[o].role) || s[o].role || '?') + ' at ' + s[o].position + '"><i>' + (o === 'ip' ? 'In' : 'Out') + '</i>' +
+          (moved ? '<em class="value tag spmpos">' + s[o].position + '</em>' : '') + (rc ? '<b class="value in-well spmrole">' + esc(s[o].role || '?') + '</b>' : '') + '</span>';
       };
       const html = '<li class="spmhd">' + phaseNames[show] + '</li>' + t.slots.map((s, n) =>
-        '<li' + (slotMoves(s) || s.ip.role !== s.oop.role ? ' class="chg"' : '') + ' style="--i:' + n + '"><button type="button" data-slot="' + n + '" style="--position-color:' + grpColor(POSITIONS[s[show].position][1]) + '">' +
-        '<em class="sppos">' + s[show].position + '</em><span class="sptext"><span class="sprl"><b class="sprtile">' + roleLabel(s, show) + '</b>' + mini(s, show) + '</span>' +
+        '<li' + (slotMoves(s) || s.ip.role !== s.oop.role ? ' class="chg"' : '') + ' style="--i:' + n + '"><button type="button" data-slot="' + n + '" style="--position-color:' + grpColor(POSITIONS[s[show].position][1]) + ';--disc-ink:' + (INK_DARK[POSITIONS[s[show].position][1]] ? '#0f1b2d' : '#fff') + '">' +
+        '<em class="value tag sppos">' + s[show].position + '</em><span class="sptext"><span class="sprl"><b class="value in-well sprtile">' + roleLabel(s, show) + '</b>' + mini(s, show) + '</span>' +
         '<small>' + esc(roleNote(s[show].position, show, s[show].role)) + '</small></span></button></li>').join('');
       tacticListSwap(movesEl, html, movesEl._show && movesEl._show !== show);
       movesEl._show = show;
@@ -2873,6 +2659,53 @@
     }).observe(body);
     draw();
   };
+/* 57_page_targets.js: Pages: Targets. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
+  PAGE.targets = function (v) {
+      /* Targets: league players for the club to look at, with availability (transfer list, loan list), cost, wage, wage demand and contract. */
+      const st = { grp: 'All', avail: 'listed', age: 'all', view: 'sum' }, by = { key: 'pct', dir: -1 };
+      const AGES = [['all', 'All Ages', () => true], ['u21', '21 and Under', a => a <= 21], ['mid', '22 to 28', a => a >= 22 && a <= 28], ['old', '29 and Over', a => a >= 29]];
+      const money = x => x == null ? null : x >= 1e6 ? '$' + d3.format('.1f')(x / 1e6) + 'M' : '$' + d3.format('.1f')(x / 1000) + 'K';  /* one decimal always, so a column lines up */
+      const rng = (lo, hi) => lo == null ? null : (hi != null && hi !== lo ? money(lo) + ' to ' + money(hi) : money(lo));
+      const pool = D.filter(r => !r.club && (r.eligible || r.ts === 'Listed' || r.ls === 'Listed' || r.ending));
+      pool.forEach(r => { r._pc = posPct(r); r._v = vfm(r); r._vp = vfmPct(r); r._cost = r.ts === 'Listed' && r.asklo != null ? r.asklo : r.tvlo != null ? r.tvlo : null; });
+      const isT = r => r.ts === 'Listed', isL = r => r.ls === 'Listed';
+      const AV = [['listed', 'Transfer or Loan Listed', r => isT(r) || isL(r)], ['transfer', 'Transfer Listed', isT], ['loan', 'Loan Listed', isL], ['ending', 'Contract Ends This Season', r => r.ending], ['any', 'Any Player', () => true]];
+      const tag = (cls, text) => '<span class="value tag avt ' + cls + '">' + text + '</span>';
+      const avl = r => (isT(r) ? tag('t', 'Transfer Listed') : '') + (isL(r) ? tag('l', 'Loan Listed') : '') + (r.ls === 'Unavailable' && !isL(r) ? tag('n', 'Loan Unavailable') : '') + (r.nfs ? tag('n', 'Not for Sale') : '') + (r.ol ? tag('n', 'On Loan From ' + esc(r.ol)) : '');
+      const dash = '&ndash;', well = x => x == null ? dash : numWell(x), sub = x => x ? '<small>' + x + '</small>' : '';
+      const badge = (p, text, tt) => tierBadge(p, text, ' data-tt="' + tt + '"');
+      const costCell = r => isT(r) && r.asklo != null ? numWell(rng(r.asklo, r.askhi)) + sub('asking price') : r.tvlo != null ? numWell(rng(r.tvlo, r.tvhi)) + sub('transfer value') : r.nfs ? dash : '<small>Unknown</small>';
+      const PCT = { k: 'pct', head: ['Position Percentile', 'Pct'], w: 104, n: 58,cell: r => badge(r._pc, nthP(r._pc), 'p'), value: r => r._pc };
+      const WIDE = [
+        { k: 'age', head: ['Age'], w: 52, n: 40, first: 1, cell: r => well(r.age), value: r => r.age },
+        PCT,
+        { k: 'vfm', head: ['Value for Money', 'Value'], w: 112, n: 70, cell: r => r._v == null ? dash : badge(r._vp, s2(r._v) + ' <small>' + nthP(r._vp) + '</small>', 'v'), value: r => r._v },
+        { k: 'wage', head: ['Wage a Year', 'Wage'], w: 116, n: 84, first: 1, cell: r => (r.wlo == null ? dash : numWell(money(wageMid(r)))) + sub(r.wdlo == null ? '' : 'asks ' + rng(r.wdlo, r.wdhi)), value: r => r.wlo == null ? null : wageMid(r) },
+        { k: 'exp', head: ['Contract Ends', 'Ends'], w: 112, n: 90, first: 1, cell: r => well(r.exp || null) + sub(r.ct === 'Month To Month' ? 'month to month' : ''), value: r => r.exp || null },
+        { k: 'av', head: ['Availability'], w: 230, n: 116, cls: 'tags', cell: r => avl(r) || dash },
+        { k: 'cost', head: ['Cost'], w: 152, n: 134, first: 1, cell: costCell, value: r => r._cost }];
+      /* upright phones: three columns, chosen by Show */
+      const PHONE = {
+        sum: [PCT, { k: 'vfm', head: ['Value'], w: 62, cell: r => r._v == null ? dash : badge(r._vp, s2(r._v), 'v'), value: r => r._v },
+          { k: 'cost', head: ['Cost'], w: 70, first: 1, cell: r => r._cost == null ? dash : numWell(money(r._cost)) + sub(isT(r) && r.asklo != null ? 'asking' : 'from'), value: r => r._cost }],
+        deal: [{ k: 'wage', head: ['Wage'], w: 66, cell: r => r.wlo == null ? dash : numWell(money(wageMid(r))), value: r => r.wlo == null ? null : wageMid(r) },
+          { k: 'dem', head: ['Wants'], w: 66, cell: r => r.wdlo == null ? dash : numWell(money(r.wdlo)) + sub('to ' + money(r.wdhi)), value: r => r.wdlo },
+          { k: 'exp', head: ['Ends'], w: 90, first: 1, cell: r => well(r.exp || null), value: r => r.exp || null }] };
+      const fb = filterBar(st, [{ k: 'view', label: 'Show', opts: [['sum', 'Rating and Cost'], ['deal', 'Wage and Contract']], phone: 'up' }, POSF, { k: 'avail', label: 'Availability', opts: AV.map(a => [a[0], a[1]]) }, { k: 'age', label: 'Age', opts: AGES.map(a => [a[0], a[1]]) }]);
+      v.innerHTML = cardPage('Targets', 'League players by position percentile, with availability, cost and wage. Value for Money sets contribution against wage.', [{ snap: 'page', filters: fb.html, legend: rampStrip(), rotate: 'it all at once', cls: 'fill tgts', body: '<div class="tgl"></div>' }]);
+      const host = v.querySelector('.tgl'); let cur = [], nar = false;
+      const draw = () => {
+        const f = AV.find(a => a[0] === st.avail)[2], okAge = AGES.find(a => a[0] === st.age)[2];
+        cur = pool.filter(r => grpHas(st, r.grp) && f(r) && (st.age === 'all' || (r.age != null && okAge(r.age)))).sort((a, b) => b._pc - a._pc);
+        const cols = nar ? PHONE[st.view] : WIDE;
+        if (by.key !== 'name' && !cols.some(c => c.k === by.key)) { by.key = cols[0].k; by.dir = -1; }
+        listTable(host, { rows: cur, cols, key: by.key, dir: by.dir, slim: 940, empty: 'No players match these filters.', onSort: (k, d) => { by.key = k; by.dir = d; },
+          name: r => [esc(r.name) + (r.eligible ? '' : ' *'), nar ? [isT(r) ? 'For sale' : '', isL(r) ? 'Loan' : ''].filter(Boolean).concat(esc(r.pos), r.age == null ? [] : r.age).join(' &middot; ') : esc(r.pos) + ' &middot; ' + esc(r.team) + ' &middot; ' + f0(r.min) + ' min'] });
+      };
+      host.addEventListener('mousemove', ev => { const el = ev.target.closest && ev.target.closest('[data-tt]'); if (!el) { hideTip(); return; } const r = cur[+el.closest('tr').dataset.i]; showTip(ev, el.dataset.tt === 'v' ? wageTip(r) : playerBars(r, null)); });
+      host.addEventListener('mouseleave', hideTip);
+      fb.bind(v, draw); let w0 = 0; const fit = el => { if (el.clientWidth === w0) return; w0 = el.clientWidth; nar = cardW(el) <= 620; draw(); }; fit(host); mount(host, fit);
+  };
 /* 57_squad_card.js: the Squad Planner player card. It describes the player only (never where they are placed), keeps one fixed shape,
    and is the drag item. A player shown in a group other than their own uses the same card. */
   const garPctCache = new Map();
@@ -2887,6 +2720,8 @@
     '<b class="value in-well tiered v ' + cls + '" data-htip="' + tip + '" style="--tier:' + qTier(p).bg + ';--tier-ink:' + qTier(p).fg + '">' + txt + '</b>';
   /* A label on the card, the library's tag; colours that carry meaning are given as the tier. */
   const cardTag = (text, bg, fg, tip) => '<span class="value tag" style="--tier:' + bg + ';--tier-ink:' + fg + '"' + (tip ? ' data-htip="' + tip + '"' : '') + '>' + text + '</span>';
+  /* The empty place in slot n, a drop target. */
+  const spNeed = (text, n) => '<button type="button" class="player-card spcard need" data-need-slot="' + n + '" data-drop-slot="' + n + '">' + cardTag('Need ' + text, 'rgb(183,28,28)', '#fafcff') + '<small>drag a player</small></button>';
   /* Player i as a card rated for group g. note and drop are placement facts: they go to the label and the drop target, not onto the card. */
   function spChip(plan, i, g, note, drop) {
     const r = CLUB[i], [sur, first] = playerDisplayName(r.name).split(', ');
@@ -3082,49 +2917,6 @@
       for (let k = it.length - 1; k > 0; k--) { it[k].hidden = true; if (fits()) break; }
     });
   }
-/* 57_squad_views.js: Squad Planner rows: by position group (main) or by tactic position, a setting of the one planner page. Markup only; events live in the page. */
-  const spNeed = (text, n) => n == null ? '<span class="player-card spcard need">' + cardTag('Need ' + text, 'rgb(183,28,28)', '#fafcff') + '<small>no player</small></span>' :
-    '<button type="button" class="player-card spcard need" data-need-slot="' + n + '" data-drop-slot="' + n + '">' + cardTag('Need ' + text, 'rgb(183,28,28)', '#fafcff') + '<small>drag a player</small></button>';
-  const coverNote = (plan, i, g) => {
-    const codes = plan.cover(i).filter(p => positionGroup(p) === g);
-    return codes.length && homeGroup(CLUB[i]) !== g ? 'covers ' + codes.join(' ') : f0(CLUB[i].min) + ' min';
-  };
-  const spBlock = (label, count, tier, g, body) => '<div class="spblk"' + (tier ? ' data-drop-tier="' + tier + '" data-g="' + esc(g) + '"' : '') + '>' +
-    '<div class="spcap">' + label + (count == null ? '' : ' <span class="num">' + count + '</span>') + '</div><div class="spchips">' + (body || '<span class="spnone">&ndash;</span>') + '</div></div>';
-  const listingTags = r => (r.ts === 'Listed' ? ' &middot; <em>Transfer Listed</em>' : r.ls === 'Listed' ? ' &middot; <em>Loan Listed</em>' : '');
-
-  function needsRow(plan, rep) {
-    const g = rep.g;
-    const stepper = '<span class="spstep" title="How many backups this group should have"><span>Target</span><button type="button" data-target="' + esc(g) + '" data-d="-1" aria-label="Fewer ' + esc(g) + ' backups">&minus;</button>' +
-      '<b class="num">' + rep.target + '</b><button type="button" data-target="' + esc(g) + '" data-d="1" aria-label="More ' + esc(g) + ' backups">+</button></span>';
-    const starters = rep.slots.map(n => {
-      const i = plan.playerAt(n), slot = plan.tactic.slots[n];
-      return i == null ? spNeed(slotLabel(slot), n) : spChip(plan, i, g, slotLabel(slot) + ' &middot; ' + esc(slotRoles(slot)), n);
-    }).join('');
-    const short = rep.slot ? 0 : Math.max(0, rep.target - rep.backups.length);
-    const bench = rep.bench.map(i => spChip(plan, i, g, coverNote(plan, i, g))).join('') + Array.from({ length: short }, () => spNeed('Backup')).join('');
-    return '<div class="sprow" data-group="' + esc(g) + '">' + '<div class="spmain">' + rowHeaderHtml(plan, rep) +
-      spBlock('Starters', rep.starters.length + '/' + rep.slots.length, null, g, starters) + '</div>' +
-      '<div class="spsquad">' +
-      spBlock('Bench', rep.bench.length + (rep.slot ? '' : '</span>' + stepper + '<span>'), 'bench', g, bench) +
-      spBlock('Deep cover', rep.deep.length, 'deep', g, rep.deep.map(i => spChip(plan, i, g, coverNote(plan, i, g))).join('')) +
-      (rep.inXI.length ? spBlock('Starter cover', rep.inXI.length, null, g, rep.inXI.map(i => spChip(plan, i, g, 'in XI &middot; ' + slotLabel(plan.tactic.slots[plan.slotOf(i)]))).join('')) : '') +
-      spBlock('Others', rep.others.length, 'others', g, rep.others.map(i => spChip(plan, i, g, f0(CLUB[i].min) + ' min')).join('')) +
-      (rep.out.length ? spBlock('Unavailable', rep.out.length, 'out', g, rep.out.map(i => spChip(plan, i, g, 'unavailable')).join('')) : '') + '</div>' +
-      '<div class="sptop"><div class="spcap">Best in the league</div><div class="spchips">' + rep.top.map((r, q) => {
-        const t = qTier(posPct(r));
-        return '<span class="spchip lg" data-league="' + esc(g) + ':' + q + '"><b class="sprt" style="background:' + t.bg + ';color:' + t.fg + '">' + nthP(posPct(r)) + '</b>' +
-          '<span class="nm">' + esc(surnameOf(r.name)) + '</span><small>' + esc(r.team) + (r.wlo != null ? ' &middot; ' + kfmt(wageMid(r)) : '') + listingTags(r) + '</small></span>';
-      }).join('') + '</div></div></div>';
-  }
-
-  /* byPos: one row per tactic slot instead of per group; same row shape, columns and sort. */
-  function needsView(plan, reports, sort, byPos) {
-    const base = byPos ? plan.tactic.slots.map((_, n) => slotReport(plan, n, reports.find(r => r.g === slotGroup(plan.tactic, n)))) : reports;
-    const rows = base.slice().sort((a, b) => sort === 'need' ? (b.missing - a.missing) || (rowHeader(plan, a).str - rowHeader(plan, b).str) : (byPos ? a.n - b.n : GROUPS.indexOf(a.g) - GROUPS.indexOf(b.g)));
-    const how = esc(rampStrip() + '<br>' + '<b>Strength</b> weights players by expected minutes: per place the starter 85%, first backup 12%, second 3%; an empty place counts as the league&rsquo;s worst, a player with too few minutes as replacement level. The gap compares it with the median of the other clubs. Percentiles follow the draft.');
-    return '<div class="spneeds"><div class="sphead"><span class="sphow" data-ctip="' + how + '">' + 'Main &#9432;</span><span>Bench</span><span>Best in the league</span></div>' + rows.map(rep => needsRow(plan, rep)).join('') + '</div>';
-  }
 /* 57_tactic_input.js: Tactic page input. Drag a disc to a position (mouse or touch); tap a disc for the role menu. */
   /* Move slot n to position code in one phase; a slot already there takes the old spot. In possession, an out-of-possession spot that matched follows along. */
   function moveTacticSlot(slots, n, phase, code) {
@@ -3202,7 +2994,7 @@
     const opts = Object.entries(POSITIONS).filter(([code]) => (code === 'GK') === (n === 0)).map(([code, [l]]) => [code, code + ' \u00B7 ' + l]);
     dlg.innerHTML = '<h2 id="sp-tactic-title">' + esc(cur.position + ' \u00B7 ' + label) + ' <small>' + phaseNames[phase] + '</small></h2>' +
       '<h3>Role</h3><div class="sproles">' + rolesFor(cur.position, phase).map(([code, name]) =>
-        '<button type="button" class="' + (code === cur.role ? 'on' : '') + '" data-pick="' + code + '"><b>' + esc(name) + '</b><span>' + code + '</span></button>').join('') + '</div>' +
+        '<button type="button" class="button tertiary' + (code === cur.role ? ' on' : '') + '" data-pick="' + code + '"><b>' + esc(name) + '</b><span>' + code + '</span></button>').join('') + '</div>' +
       '<h3>Position</h3>' + dropdown({ k: 'tactic-position', label: 'Position', opts }) +
       '<p class="hint">You can also drag the disc on the pitch. A slot already in that position swaps places.</p>';
     dlg.querySelectorAll('[data-pick]').forEach(b => b.addEventListener('click', () => onRole(b.dataset.pick)));
@@ -3254,7 +3046,7 @@
       if (!MS.some(q => q[0] === st.x)) st.x = MS[0][0]; if (!MS.some(q => q[0] === st.y)) st.y = MS[1][0];
       const stats = ['att', 'bu', 'pr', 'df'].flatMap(pg => { const ms = MS.filter(q => q[5] === pg); return ms.length ? [[null, ({ att: 'Attacking', bu: 'Build-Up', pr: 'Pressing', df: 'Defending' })[pg]]].concat(ms.map(q => [q[0], esc(q[1])])) : []; });
       const fb = filterBar(st, [{ k: 'x', label: 'Across', opts: stats, menu: true }, { k: 'y', label: 'Up', opts: stats, menu: true }, POSF, { k: 'low', label: 'Low minutes', opts: [['hide', 'Hide'], ['show', 'Show']] }, { k: 'size', label: 'Dot size', opts: [['min', 'Minutes'], ['fix', 'Fixed']] }]);
-      v.innerHTML = cardPage('Chart Builder', 'Pick any two figures from the Stats pages. Up and right are always better; dashed lines are the league medians.', [{ snap: 'page', filters: fb.html, legend: grpLegend(), cls: 'fill xyc', body: '<button type="button" class="swapb" title="Swap the two axes">Swap Axes</button><div class="chart"></div>' }]);
+      v.innerHTML = cardPage('Chart Builder', 'Pick any two figures from the Stats pages. Up and right are always better; dashed lines are the league medians.', [{ snap: 'page', filters: fb.html, legend: grpLegend(), cls: 'fill xyc', body: '<button type="button" class="button tertiary swapb" data-ctip="Swap the two axes">Swap Axes</button><div class="chart"></div>' }]);
       const ch = v.querySelector('.chart'), draw = () => { store.set('xychart', st); xyChart(ch, st); };
       fb.bind(v, draw); v.querySelector('.swapb').onclick = () => { const t = st.x; st.x = st.y; st.y = t; fb.sync(v); draw(); };
       mount(ch, () => draw());
@@ -3273,18 +3065,18 @@
       v.innerHTML = '<div class="page ppg2">' + snapGroup(ph('Player Profile', 'One ' + esc(META.club) + ' player at a time. Tiles are percentiles against league players in the same position; * = under ' + f0(META.min_minutes) + ' minutes.') +
         '<div class="ppick">' + fb.html + '</div><div class="card ppl"></div><div class="ppA"></div>') + '<div class="ppB"></div></div>';
       const lst = v.querySelector('.ppl'), pA = v.querySelector('.ppA'), pB = v.querySelector('.ppB'), det = v.firstElementChild;
-      const tile = (lab, pc, tt) => { const t = qTier(pc); return '<div class="ppt"' + (tt ? ' data-tt="' + tt + '"' : '') + ' style="background:' + t.bg + ';color:' + t.fg + '"><small>' + lab + '</small><b class="num">' + nthP(pc) + '</b></div>'; };
-      const drawList = () => { let prev = null; lst.innerHTML = rs.map((r, i) => { const pc = posPct(r), t = qTier(pc), h = r.grp !== prev ? '<div class="ppg"><i style="background:' + grpColor(r.grp) + '"></i>' + r.grp + '</div>' : ''; prev = r.grp;
-        return h + '<div class="ppi' + (i === cur ? ' on' : '') + '" data-i="' + i + '"><span class="pn">' + esc(r.name) + (r.low ? ' *' : '') + '<small>' + esc(r.pos) + ' &middot; ' + f0(r.min) + ' min</small></span><b class="num" style="background:' + t.bg + ';color:' + t.fg + '">' + Math.round(pc) + '</b></div>'; }).join(''); };
+      const tile = (lab, pc, tt) => '<div class="ppt"' + (tt ? ' data-tt="' + tt + '"' : '') + '><small>' + lab + '</small>' + tierBadge(pc, nthP(pc), ' data-grow') + '</div>';
+      const drawList = () => { let prev = null; lst.innerHTML = rs.map((r, i) => { const pc = posPct(r), h = r.grp !== prev ? '<div class="ppg"><i style="background:' + grpColor(r.grp) + '"></i>' + r.grp + '</div>' : ''; prev = r.grp;
+        return h + '<div class="ppi' + (i === cur ? ' on' : '') + '" data-i="' + i + '"><span class="pn">' + esc(r.name) + (r.low ? ' *' : '') + '<small>' + esc(r.pos) + ' &middot; ' + f0(r.min) + ' min</small></span>' + tierBadge(pc, Math.round(pc)) + '</div>'; }).join(''); };
       const drawDetail = () => { const r = rs[cur], pc = posPct(r), vp = vfmPct(r), tr = META.trends.players.find(q => q.name === r.name);
         const cats = r.grp === 'GK' ? [['Keeper', 'gg']] : [['Scoring', 'gs'], ['Creating', 'gc'], ['Preventing', 'gp']];
         pA.innerHTML = '<div class="card ppc"><div class="ppn"><h2>' + esc(r.name) + (r.low ? ' *' : '') + '</h2><span>' + esc(r.pos) + ' &middot; ' + esc(r.team) + ' &middot; ' + f0(r.min) + ' min' + (r.age != null ? ' &middot; age ' + r.age : '') + '</span>' +
           '<span class="ppf">' + (r.wlo != null ? 'Wage ' + wageLine(r) : 'Wage unknown') + (r.exp ? ' &middot; contract to ' + r.exp : '') + '</span></div>' +
-          '<div class="ppts">' + tile('Position Percentile', pc, 'p') + cats.map(c => tile(c[0], grpPct(r, c[1]), 'c:' + c[1])).join('') + (vp == null ? '' : tile('Value for Money', vp, 'v')) + '<div class="ppt ppv"><small>Above Replacement per 90</small><b class="num">' + s2(r.gar) + '</b></div></div></div><div class="card pptr"><h2>This Season</h2><p class="hint">Goals Above Replacement per 90 after each league match.</p><div class="chart"></div></div>';
+          '<div class="ppts">' + tile('Position Percentile', pc, 'p') + cats.map(c => tile(c[0], grpPct(r, c[1]), 'c:' + c[1])).join('') + (vp == null ? '' : tile('Value for Money', vp, 'v')) + '<div class="ppt ppv"><small>Above Replacement per 90</small>' + numWell(s2(r.gar)) + '</div></div></div><div class="card pptr"><h2>This Season</h2><p class="hint">Goals Above Replacement per 90 after each league match.</p><div class="chart"></div></div>';
         pB.innerHTML = '<div class="card ppin cd-snap snap-1-2"></div><div class="card ppbars cd-snap snap-1-2"><h2>Goals Above Replacement per 90</h2><div class="ppbx"></div></div>';
-        const pin = det.querySelector('.ppin'), mf = arFilter(), pbox = document.createElement('div'); pin.innerHTML = mf.html; pin.appendChild(pbox);
+        const pin = det.querySelector('.ppin'), mf = arFilter(), pbox = document.createElement('div'); pbox.className = 'ppbody'; pin.innerHTML = mf.html; pin.appendChild(pbox);
         const prof = () => { pbox.innerHTML = ''; pbox.appendChild(arMode.m === 'pizza' ? pizzaCard(r) : profileCard(r, arMode.m)); }; mf.bind(pin, () => { arSave(); prof(); }); prof();
-        const bx = det.querySelector('.ppbx'), tmp = document.createElement('div'); tmp.innerHTML = playerBars(r, null); bx.innerHTML = [...tmp.querySelectorAll('.tb, .tn')].map(e => e.outerHTML).join('');
+        const bx = det.querySelector('.ppbx'), tmp = document.createElement('div'); tmp.innerHTML = playerBars(r, null); bx.innerHTML = [...tmp.querySelectorAll('.table, .tn')].map(e => e.outerHTML).join('');
         const ch = det.querySelector('.pptr .chart');
         if (!tr || META.trends.points.length < 2) ch.innerHTML = '<p class="hint">No archived history for this player.</p>'; else mount(ch, el => { const svg = svgIn(el), W = el.clientWidth, H = el.clientHeight, m = { l: 44, r: 16, t: 12, b: 34 }, n = META.trends.points.length;
           const x = d3.scalePoint().domain(d3.range(n)).range([m.l, W - m.r]).padding(0.08), vs = tr.gar.filter(z => z != null).concat([0]), e = d3.extent(vs), pd = (e[1] - e[0]) * 0.15 || 0.05, y = d3.scaleLinear().domain([e[0] - pd, e[1] + pd]).nice().range([H - m.b, m.t]), g = svg.append('g');
@@ -3297,7 +3089,7 @@
       fb.bind(v, () => choose(+st.i));
       lst.addEventListener('click', ev => { const it = ev.target.closest && ev.target.closest('.ppi'); if (!it) return; choose(+it.dataset.i); });
       det.addEventListener('mousemove', ev => { const t = ev.target.closest && ev.target.closest('[data-tt]'); if (!t) return; const r = rs[cur], k = t.dataset.tt; showTip(ev, k === 'v' ? wageTip(r) : k === 'p' ? playerBars(r, null) : playerBars(r, k.slice(2))); });
-      det.addEventListener('mouseleave', hideTip); det.addEventListener('mouseover', ev => { if (!(ev.target.closest && ev.target.closest('[data-tt], .trk, circle, .pcard svg'))) hideTip(); });
+      det.addEventListener('mouseleave', hideTip); det.addEventListener('mouseover', ev => { if (!(ev.target.closest && ev.target.closest('[data-tt], [data-ctip], circle, .pcard svg, .pcard tr[data-i]'))) hideTip(); });
       drawList(); drawDetail();
   };
   PAGE.clubcmp = function (v) {
@@ -3311,16 +3103,20 @@
       const rowsDef = [['Contribution vs League Average', t => t.total, 1], ['Scoring', t => t.gs, 0], ['Creating', t => t.gc, 0], ['Preventing', t => t.gp, 0], ['Keeper', t => t.gg, 0]].concat(GROUPS.slice().reverse().map(g => [g, t => t.groups[g], 2]));
       const draw = () => {
         const A = TM.find(t => t.team === st.a), B = TM.find(t => t.team === st.b);
-        const tl = (t, val, nm) => { if (val(t) == null) return ''; const vs = mdl.pool(val).map(val), pc = teamPct(val(t), vs), tr = teamTier(pc), rk = 1 + TM.filter(u => val(u) > val(t)).length; return tierTag(tr, '<em>' + tr.name + '</em><span class="num">' + Math.round(pc) + '</span>', ' data-ctip="' + esc(tierTip(val(t), vs, rk, 'per 990 player-minutes', clubName(t), nm)) + '"'); };
+        const tl = (t, val, nm) => { if (val(t) == null) return ''; const vs = mdl.pool(val).map(val), pc = teamPct(val(t), vs), tr = teamTier(pc), rk = 1 + TM.filter(u => val(u) > val(t)).length; return cmpTag(pc, tr, ' data-ctip="' + esc(tierTip(val(t), vs, rk, 'per 990 player-minutes', clubName(t), nm)) + '"'); };
         /* the bar points to the club that is ahead and takes that club's tier colour */
         const leadCol = (val, t) => val(A) == null || val(B) == null ? 'transparent' : teamTier(teamPct(val(t), mdl.pool(val).map(val))).bg;
         const mx = Math.max(0.01, ...rowsDef.map(d => d[1](A) == null || d[1](B) == null ? 0 : Math.abs(d[1](A) - d[1](B))));
         v.querySelector('.cmw').innerHTML = '<div class="cmr cmh"><span></span><span class="cma">' + esc(clubName(A)) + '</span><span></span><span class="cmb">' + esc(clubName(B)) + '</span></div>' + rowsDef.map(d => { const a = d[1](A), b = d[1](B), df = a == null || b == null ? 0 : a - b;
-          return (d[2] === 2 && d === rowsDef[5] ? '<div class="cmg">Position Groups</div>' : '') + '<div class="cmr cmclub' + (d[2] === 1 ? ' cmt' : '') + '"><span class="cml">' + d[0] + '</span><span class="cma">' + tl(A, d[1], d[0]) + '<b class="num">' + teamValue(a) + '</b></span>' +
-            '<span class="cmd"><u></u><i style="' + (df >= 0 ? 'right:50%;width:' : 'left:50%;width:') + (Math.abs(df) / mx * 50) + '%;background:' + leadCol(d[1], df >= 0 ? A : B) + '"></i></span><span class="cmb"><b class="num">' + teamValue(b) + '</b>' + tl(B, d[1], d[0]) + '</span></div>'; }).join('');
+          return (d[2] === 2 && d === rowsDef[5] ? '<div class="cmg">Position Groups</div>' : '') + '<div class="cmr cmclub' + (d[2] === 1 ? ' cmt' : '') + '"><span class="cml">' + d[0] + '</span><span class="cma">' + tl(A, d[1], d[0]) + numWell(teamValue(a)) + '</span>' +
+            '<span class="cmd"><span class="value-bar middle thick' + (df >= 0 ? ' neg' : '') + '" style="--p:' + (50 - df / mx * 50).toFixed(2) + '%;--tier:' + leadCol(d[1], df >= 0 ? A : B) + '"><i></i></span></span><span class="cmb">' + numWell(teamValue(b)) + tl(B, d[1], d[0]) + '</span></div>'; }).join('');
       };
       fb.bind(v, () => { store.set(LSK('clubcmp'), st); draw(); }); draw();
   };
+  /* cmpTag(p, tier, attrs): a comparison's percentile, the tier badge with the tier name beside the number */
+  const cmpTag = (p, t, attrs) => '<span class="value in-well tiered cmtag" style="--tier:' + t.bg + ';--tier-ink:' + t.fg + '"' + (attrs || '') + '><em>' + t.name + '</em><span class="num">' + Math.round(p) + '</span></span>';
+  /* cmpBar(p, tip, left): a long percentile bar with the 50th marked; the left player's grows leftwards */
+  const cmpBar = (p, tip, left) => '<span class="value-bar long thick marked' + (left ? ' rtl' : '') + '" style="--m:50%;--p:' + (p == null ? 0 : Math.max(2, p)).toFixed(1) + '%;--tier:' + (p == null ? 'transparent' : qTier(p).bg) + '"' + (p == null ? '' : ' data-ctip="' + esc(tip()) + '"') + '><i></i></span>';
   PAGE.plcmp = function (v) {
       /* Player Comparison: any two league players. Tiles first, then every input as a percentile against its own position group. */
       const pool = D.filter(r => r.eligible || r.club).slice().sort((a, b) => GROUPS.indexOf(b.grp) - GROUPS.indexOf(a.grp) || a.name.localeCompare(b.name));
@@ -3351,17 +3147,17 @@
       fb.bind(v, () => { save(); list(); }); mf.bind(v, () => { arMode.m = cmpv.st.m === 'gar' ? 'gar' : 'pizza'; arSave(); draw(); }); names();
       const draw = () => {
         const A = pool[st.a], B = pool[st.b], gk = A.grp === 'GK' && B.grp === 'GK', both = A.grp === B.grp || !(A.grp === 'GK' || B.grp === 'GK');
-        const pc = r => posPct(r), tile = (r, p) => { const t = qTier(p); return tierTag(t, '<em>' + t.name + '</em><span class="num">' + Math.round(p) + '</span>'); };
+        const pc = r => posPct(r), tile = (r, p) => cmpTag(p, qTier(p));
         const cats = gk ? [['Keeper', 'gg', GK_INPUTS]] : (A.grp === 'GK' || B.grp === 'GK') ? [] : [['Scoring', 'gs', INPUTS.slice(0, 1)], ['Creating', 'gc', INPUTS.slice(1, 5)], ['Preventing', 'gp', INPUTS.slice(5)]];
-        const bar = (r, k, left) => { const p = r.ip && r.ip[k] != null ? r.ip[k] : null, t = p == null ? null : qTier(p); return '<span class="cmbar' + (left ? ' l' : '') + '"><u></u>' + (p == null ? '' : '<i style="width:' + p + '%;background:' + t.bg + '" data-ctip="' + esc(inputTip(r, k)) + '"></i>') + '</span>'; };
+        const bar = (r, k, left) => cmpBar(r.ip && r.ip[k] != null ? r.ip[k] : null, () => inputTip(r, k), left);
         const head = r => '<div class="cmp2"><b>' + esc(r.name) + (r.low ? ' *' : '') + '</b><small>' + esc(r.pos) + ' &middot; ' + esc(r.team) + ' &middot; ' + f0(r.min) + ' min' + (r.age != null ? ' &middot; age ' + r.age : '') + '</small></div>';
         const vv = (r, k) => r.inp && r.inp[k] != null ? f2(r.inp[k]) : '\u2013';
-        const abar = (r, k, label, left) => { const a = arStat(r, k), t = a.pct == null ? null : qTier(a.pct); return '<span class="cmbar' + (left ? ' l' : '') + '"><u></u>' + (t ? '<i style="width:' + a.pct + '%;background:' + t.bg + '" data-ctip="' + esc(arTip(r, k, label)) + '"></i>' : '') + '</span>'; };
-        const around = !both ? '' : arSets(A).map(s => '<div class="cmg">' + s[0] + '</div>' + s[1].map(i => '<div class="cmr cmi"><span class="cml">' + i[1] + '</span><span class="cma">' + abar(A, i[0], i[1], true) + '<b class="num">' + arStat(A, i[0]).txt + '</b></span><span class="cmd"></span><span class="cmb"><b class="num">' + arStat(B, i[0]).txt + '</b>' + abar(B, i[0], i[1], false) + '</span></div>').join('')).join('');
+        const abar = (r, k, label, left) => cmpBar(arStat(r, k).pct, () => arTip(r, k, label), left);
+        const around = !both ? '' : arSets(A).map(s => '<div class="cmg">' + s[0] + '</div>' + s[1].map(i => '<div class="cmr cmi"><span class="cml">' + i[1] + '</span><span class="cma">' + abar(A, i[0], i[1], true) + numWell(arStat(A, i[0]).txt) + '</span><span class="cmd"></span><span class="cmb">' + numWell(arStat(B, i[0]).txt) + abar(B, i[0], i[1], false) + '</span></div>').join('')).join('');
         v.querySelector('.cmw').innerHTML = '<div class="cmr cmh"><span></span><span class="cma">' + head(A) + '</span><span></span><span class="cmb">' + head(B) + '</span></div>' +
-          '<div class="cmr cmt"><span class="cml">Position Percentile</span><span class="cma">' + tile(A, pc(A)) + '<b class="num">' + s2(A.gar) + '</b></span><span class="cmd"></span><span class="cmb"><b class="num">' + s2(B.gar) + '</b>' + tile(B, pc(B)) + '</span></div>' +
-          (cmpv.st.m === 'all' ? around : '') + (cmpv.st.m === 'all' ? [] : cats).map(c => '<div class="cmr cmc"><span class="cml">' + c[0] + '</span><span class="cma">' + tile(A, grpPct(A, c[1])) + '<b class="num">' + s2(A[c[1]]) + '</b></span><span class="cmd"></span><span class="cmb"><b class="num">' + s2(B[c[1]]) + '</b>' + tile(B, grpPct(B, c[1])) + '</span></div>' +
-            c[2].map(i => '<div class="cmr cmi"><span class="cml">' + i[1] + '</span><span class="cma">' + bar(A, i[0], true) + '<b class="num">' + vv(A, i[0]) + '</b></span><span class="cmd"></span><span class="cmb"><b class="num">' + vv(B, i[0]) + '</b>' + bar(B, i[0], false) + '</span></div>').join('')).join('') +
+          '<div class="cmr cmt"><span class="cml">Position Percentile</span><span class="cma">' + tile(A, pc(A)) + numWell(s2(A.gar)) + '</span><span class="cmd"></span><span class="cmb">' + numWell(s2(B.gar)) + tile(B, pc(B)) + '</span></div>' +
+          (cmpv.st.m === 'all' ? around : '') + (cmpv.st.m === 'all' ? [] : cats).map(c => '<div class="cmr cmc"><span class="cml">' + c[0] + '</span><span class="cma">' + tile(A, grpPct(A, c[1])) + numWell(s2(A[c[1]])) + '</span><span class="cmd"></span><span class="cmb">' + numWell(s2(B[c[1]])) + tile(B, grpPct(B, c[1])) + '</span></div>' +
+            c[2].map(i => '<div class="cmr cmi"><span class="cml">' + i[1] + '</span><span class="cma">' + bar(A, i[0], true) + numWell(vv(A, i[0])) + '</span><span class="cmd"></span><span class="cmb">' + numWell(vv(B, i[0])) + bar(B, i[0], false) + '</span></div>').join('')).join('') +
           ((cmpv.st.m === 'all' ? both : cats.length) ? '' : '<p class="hint">Categories and inputs are only compared between two players of the same kind (outfield or goalkeeper).</p>');
       };
       draw();
@@ -3370,8 +3166,8 @@
   PAGE.keepers = function (v) {
       const st = { view: 'raw', low: 'show', size: 'min' };
       const fb = filterBar(st, [{ k: 'view', label: 'Scale', opts: [['raw', 'Per 90'], ['gar', 'Above Replacement']] }].concat(DOTX));
-      v.innerHTML = cardPage('Keeper Dots', 'Expected goals prevented per 90, best first. Right is better; * = under ' + f0(META.min_minutes) + ' minutes.', [{ snap: 'page', filters: fb.html, legend: rampStrip(), cls: 'fill', body: '<div class="chart"></div>' }]);
-      const ch = v.querySelector('.chart'); fb.bind(v, () => keepers(ch, st)); mount(ch, el => keepers(el, st));
+      v.innerHTML = cardPage('Keeper Dots', 'Expected goals prevented per 90, best first. Right is better; * = under ' + f0(META.min_minutes) + ' minutes.', [{ snap: 'page', filters: fb.html, legend: rampStrip(), cls: 'fill tgrid sqd', body: '<div class="sqh"><div class="ptw kpt"></div></div>' }]);
+      const host = v.querySelector('.kpt'); fb.bind(v, () => keepers(host, st)); keepers(host, st);
   };
   PAGE.cost = function (v) {
       dotPage(v, { title: 'Wage vs Contribution', cols: [['pct', 'Percentile'], ['ww', 'Value for Money'], ['grp', 'Position']], extras: [{ k: 'scale', label: 'Wage scale', opts: [['lin', 'Linear'], ['log', 'Log']] }].concat(DOTX), draw: cost,
@@ -3389,35 +3185,36 @@
 /* 63_page_style_luck.js: Pages: Goals vs Expected, Our Contracts. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   const signed = x => x == null ? '&ndash;' : (x > 0.05 ? '+' : x < -0.05 ? '\u2212' : '') + Math.abs(x).toFixed(1);
   const one = x => x == null ? '&ndash;' : x.toFixed(1);
-  /* a list card filled by the phone table, on every screen size */
-  const listIn = (v, sel, o) => { const host = v.querySelector(sel), draw = () => phoneTable(host, Object.assign({ redraw: draw, lead: host.clientWidth < 420 ? 0.4 : 0.36 }, o())); let w0 = 0;
-    mount(host, el => { if (el.clientWidth !== w0) { w0 = el.clientWidth; draw(); } }); return draw; };
+  /* a card filled by the library list table; the chosen heading is kept while the page is open */
+  const listIn = (v, sel, o) => { const host = v.querySelector(sel), st = { key: o.key, dir: o.dir }; listTable(host, Object.assign({}, o, st)); };
 
   PAGE.luck = function (v) {
       /* Goals vs Expected: is a result run the play, or the finishing and keeping? Season totals from the players in the export. */
       const TM = META.teams, dfor = t => t.gf == null || t.xg == null ? null : t.gf - t.xg, dag = t => t.ga == null || t.xga == null ? null : t.xga - t.ga;
-      const tone = (t, f) => { const x = f(t); if (x == null) return numTd(null); const pool = TM.filter(u => f(u) != null); return tierTd(pctRank(pool, t, f), signed(x), '', ''); };
+      const tone = (t, f) => { const x = f(t); if (x == null) return '&ndash;'; const pool = TM.filter(u => f(u) != null); return tierBadge(pctRank(pool, t, f), signed(x)); };
+      const well = x => x == null ? '&ndash;' : numWell(x);
       const club = { name: t => [esc(t.team), num(one(t.minutes / 990)) + ' matches'], head: 'Club', mine: t => t.club };
-      const card1 = (title, hint, cls) => ({ title, hint, cls: 'fill', snap: 'full', body: '<div class="sqs sc ' + cls + '"></div>' });
+      const col = (k, head, cell, value) => ({ k, head: [head], cell, value, w: 66, n: 56 });
+      const card1 = (title, hint, cls) => ({ title, hint, cls: 'fill', snap: 'full', body: '<div class="' + cls + '"></div>' });
       v.innerHTML = pageHtml('page k lkpg', 'Goals vs Expected', 'Season totals for every club, all competitions in the export. A plus is better than the chances suggest; it tends to even out.',
         '<div class="trio">' + [card1('Scoring', 'Goals scored minus expected goals (xG).', 'lk1'), card1('Conceding', 'Expected goals against minus goals conceded. Against is estimated from the keepers; a dash means the export is short of that club\'s keeper minutes.', 'lk2'),
           card1(esc(META.club) + ' Finishing', 'Goals minus expected goals, player by player.', 'lk3')].map(card).join('') + '</div>');
-      const s1 = { key: 'd', dir: -1 }, s2_ = { key: 'd', dir: -1 }, s3 = { key: 'd', dir: -1 };
-      listIn(v, '.lk1', () => Object.assign({ rows: TM, st: s1, cols: [['g', 'Goals', t => numTd(t.gf == null ? null : Math.round(t.gf)), t => t.gf], ['x', 'xG', t => numTd(one(t.xg)), t => t.xg], ['d', '+/\u2212', t => tone(t, dfor), dfor]] }, club));
-      listIn(v, '.lk2', () => Object.assign({ rows: TM, st: s2_, cols: [['g', 'Against', t => numTd(t.ga == null ? null : Math.round(t.ga)), t => t.ga], ['x', 'xG Ag.', t => numTd(one(t.xga)), t => t.xga], ['d', '+/\u2212', t => tone(t, dag), dag]] }, club));
+      const by = { key: 'd', dir: -1 };
+      listIn(v, '.lk1', Object.assign({ rows: TM, cols: [col('g', 'Goals', t => well(t.gf == null ? null : Math.round(t.gf)), t => t.gf), col('x', 'xG', t => well(t.xg == null ? null : one(t.xg)), t => t.xg), col('d', '+/\u2212', t => tone(t, dfor), dfor)] }, club, by));
+      listIn(v, '.lk2', Object.assign({ rows: TM, cols: [col('g', 'Against', t => well(t.ga == null ? null : Math.round(t.ga)), t => t.ga), col('x', 'xG Ag.', t => well(t.xga == null ? null : one(t.xga)), t => t.xga), col('d', '+/\u2212', t => tone(t, dag), dag)] }, club, by));
       const mine = CLUB.filter(r => r.xg != null && r.grp !== 'GK'), goals = r => r.score * r.min / 90, xg = r => r.xg * r.min / 90;
-      listIn(v, '.lk3', () => ({ rows: mine, st: s3, mine: () => false, name: r => [esc(r.name), r.grp + ' &middot; ' + num(f0(r.min)) + ' min'],
-        cols: [['g', 'Goals', r => numTd(Math.round(goals(r))), goals], ['x', 'xG', r => numTd(one(xg(r))), xg], ['d', '+/\u2212', r => numTd(signed(goals(r) - xg(r))), r => goals(r) - xg(r)]] }));
+      listIn(v, '.lk3', Object.assign({ rows: mine, name: r => [esc(r.name), r.grp + ' &middot; ' + num(f0(r.min)) + ' min'],
+        cols: [col('g', 'Goals', r => numWell(Math.round(goals(r))), goals), col('x', 'xG', r => numWell(one(xg(r))), xg), col('d', '+/\u2212', r => numWell(signed(goals(r) - xg(r))), r => goals(r) - xg(r))] }, by));
   };
 
   PAGE.contracts = function (v) {
       /* Our Contracts: who runs out when. Players without a minute are not in the site's data. */
-      const st = { key: 'exp', dir: 1 };
       v.innerHTML = cardPage('Our Contracts', 'Soonest first. A dot marks a deal that ends this season or runs month to month. Only players with minutes are listed; * = under ' + f0(META.min_minutes) + ' minutes.',
-        [{ snap: 'page', legend: rampStrip(), cls: 'fill', body: '<div class="sqs sc ct1"></div>' }]);
-      listIn(v, '.ct1', () => ({ rows: CLUB, st, mine: () => false, name: r => [(r.ending ? '\u25CF ' : '') + esc(r.name) + (r.low ? ' *' : ''), r.grp + (r.age == null ? '' : ' &middot; age ' + r.age) + ' &middot; ' + num(f0(r.min)) + ' min'],
-        cols: [['exp', 'Ends', r => numTd(r.ct === 'Month To Month' ? 'Monthly' : r.exp || null), r => r.ct === 'Month To Month' ? '0' : r.exp],
-          ['wage', 'Wage', r => numTd(r.wlo == null ? null : '$' + (wageMid(r) / 1000).toFixed(1) + 'K'), r => r.wlo == null ? null : wageMid(r)], ['pct', 'Percentile', r => tierTd(posPct(r), Math.round(posPct(r)), '', ''), posPct]] }));
+        [{ snap: 'page', legend: rampStrip(), cls: 'fill', body: '<div class="ct1"></div>' }]);
+      listIn(v, '.ct1', { rows: CLUB, key: 'exp', dir: 1, name: r => [(r.ending ? '\u25CF ' : '') + esc(r.name) + (r.low ? ' *' : ''), r.grp + (r.age == null ? '' : ' &middot; age ' + r.age) + ' &middot; ' + num(f0(r.min)) + ' min'],
+        cols: [{ k: 'exp', head: ['Ends'], first: 1, w: 108, n: 88,cell: r => { const x = r.ct === 'Month To Month' ? 'Monthly' : r.exp; return x ? numWell(x) : '&ndash;'; }, value: r => r.ct === 'Month To Month' ? '0' : r.exp || null },
+          { k: 'wage', head: ['Wage'], w: 84, n: 62,cell: r => r.wlo == null ? '&ndash;' : numWell('$' + (wageMid(r) / 1000).toFixed(1) + 'K'), value: r => r.wlo == null ? null : wageMid(r) },
+          { k: 'pct', head: ['Percentile', 'Pct'], w: 92, n: 48,cell: r => tierBadge(posPct(r)), value: posPct }] });
   };
 /* 64_page_team_style.js: Page: Team Style. Everything comes from the newest export: what each club's players do, added up. (A fragment of the site engine: build_site.py joins the files in name order; they share one scope.) */
   /* section, then [key (team sty), label, decimals, kind]: 'v' = how much it is done (neither good nor bad), 'q' = more is better, 'l' = fewer is better */
@@ -3445,25 +3242,30 @@
         { k: 'vs', label: 'Against', opts: [['avg', 'League Average']].concat(META.teams.filter(t => !t.club).map(t => [esc(t.team), esc(t.team)])), menu: true }]);
       const fbm = filterBar(mp, [{ k: 'm', label: 'Map', opts: SMAPS.map(q => [q[0], q[1]]), menu: true }]);
       v.innerHTML = pageHtml('page k stpg', 'Team Style', 'What each club does, from this export. Whole Team is per match; the lines are one player of that line per 90 minutes.',
-        fb.html + '<div class="stg">' + card({ title: 'Style Profile', hint: 'Each dot is a club; further right is more. Ours is the large dot, coloured where there is a better and worse. Tap a line for every club.', cls: 'fill stprof', snap: 'full', body: '<div class="syl sc"></div>' }) +
+        fb.html + '<div class="stg">' + card({ title: 'Style Profile', hint: 'Each dot is a club; further right is more. Ours is the arrow, coloured where there is a better and worse. Tap a line for every club.', cls: 'fill stprof', snap: 'full', body: '<div class="syhd"></div><div class="syl sc"></div>' }) +
         '<div class="stside">' + card({ title: 'What Stands Out', hint: 'Where we differ most from the league, measured against how far the clubs spread.', cls: 'sto', body: '<div class="syo"></div>' }) +
         card({ title: 'Style Map', filters: fbm.html, cls: 'fill stmap', snap: 'full', body: '<div class="chart sym"></div>' }) + '</div></div>');
       const list = v.querySelector('.syl'), out = v.querySelector('.syo'), map = v.querySelector('.sym');
       const drawList = () => {
-        list.innerHTML = '<div class="syr syh"><span></span><b class="syk">Rank</b><span></span><b>Ours</b><b>' + esc(themName()) + '</b></div>' + STYLE.map(sec => '<div class="sys">' + sec[0] + '</div>' + sec[1].map(q => {
+        const cg = '<colgroup><col class="cn"><col class="ck"><col><col class="cv"><col class="cv"></colgroup>';
+        v.querySelector('.syhd').innerHTML = '<table class="table syt-t">' + cg + '<thead><tr><th></th><th>Rank</th><th></th><th>Ours</th><th>' + esc(themName()) + '</th></tr></thead></table>';
+        list.innerHTML = '<table class="table syt-t">' + cg + '<tbody>' + STYLE.map(sec => '<tr class="ghead"><td colspan="5">' + sec[0] + '</td></tr>' + sec[1].map(q => {
           const vals = pool(q[0]).map(get(q[0])); if (!vals.length) return '';
           const lo = d3.min(vals), hi = d3.max(vals), x = y => (hi > lo ? 3 + 94 * (y - lo) / (hi - lo) : 50).toFixed(1) + '%', me = get(q[0])(mine), c = colour(q), rk = rank(q, mine);
-          return '<div class="syr" data-k="' + q[0] + '"><span class="syn">' + q[1] + '</span>' + '<b class="num syk"' + (c && c.bg ? ' style="background:' + c.bg + ';color:' + c.fg + '"' : '') + '>' + (rk == null ? '&ndash;' : '<span>' + (c ? c.name : muchWord(pctRank(pool(q[0]), mine, get(q[0])))) + '</span><em>' + nthP(rk) + '</em>') + '</b>' + '<span class="syt"><u></u>' + pool(q[0]).filter(t => !t.club && t.team !== st.vs).map(t => '<i style="left:' + x(get(q[0])(t)) + '"></i>').join('') +
-            (them(q[0]) == null ? '' : '<em style="left:' + x(them(q[0])) + '"></em>') + (me == null ? '' : '<i class="me" style="left:' + x(me) + (c && c.bg ? ';background:' + c.bg : '') + '"></i>') + '</span>' +
-            '<b class="num">' + fmt(q, me) + '</b><b class="num syx">' + fmt(q, them(q[0])) + '</b></div>';
-        }).join('')).join('');
+          /* the rank as a tier tag; a plain well where there is no better or worse */
+          const tag = rk == null ? '&ndash;' : c ? tierTag(c, '<span>' + c.name + '</span><span class="num">' + nthP(rk) + '</span>') : '<span class="qt neu"><span>' + muchWord(pctRank(pool(q[0]), mine, get(q[0]))) + '</span><span class="num">' + nthP(rk) + '</span></span>';
+          const strip = '<div class="dot-strip syt">' + (them(q[0]) == null ? '' : '<s style="left:' + x(them(q[0])) + '"></s>') + pool(q[0]).filter(t => !t.club && t.team !== st.vs).map(t => '<i style="left:' + x(get(q[0])(t)) + '"></i>').join('') +
+            (me == null ? '' : '<i class="me" style="left:' + x(me) + ';--c:' + (c ? c.bg : 'var(--ink)') + '"></i>') + '</div>';
+          return '<tr class="syr" data-k="' + q[0] + '"><td class="syn">' + q[1] + '</td><td class="syk">' + tag + '</td><td class="sys">' + strip + '</td><td class="syv">' + numWell(fmt(q, me)) + '</td><td class="syv syx">' + numWell(fmt(q, them(q[0]))) + '</td></tr>';
+        }).join('')).join('') + '</tbody></table>';
       };
       const drawOut = () => {
         const zs = STYLEQ.filter(q => get(q[0])(mine) != null && pool(q[0]).length > 2).map(q => ({ q, z: teamZ(get(q[0])(mine), pool(q[0]).map(get(q[0]))) }));
-        const line = o => { const q = o.q, me = get(q[0])(mine), m = avg(q[0]), good = q[3] === 'v' ? '' : (q[3] === 'l') === (o.z < 0) ? 'up' : 'dn';
-          return '<li class="' + good + '"><span>' + q[1] + '</span><b class="num">' + fmt(q, me) + '</b><small class="num">league ' + fmt(q, m) + '</small></li>'; };
+        const line = o => { const q = o.q, me = get(q[0])(mine), c = colour(q);
+          return '<tr><td>' + q[1] + '<small>league ' + fmt(q, avg(q[0])) + '</small></td><td>' + (c ? '<span class="value in-well tiered" style="--tier:' + c.bg + ';--tier-ink:' + c.fg + '">' + fmt(q, me) + '</span>' : numWell(fmt(q, me))) + '</td></tr>'; };
         const hi = zs.filter(o => o.z > 0).sort((a, b) => b.z - a.z).slice(0, 4), lo = zs.filter(o => o.z < 0).sort((a, b) => a.z - b.z).slice(0, 4);
-        out.innerHTML = '<div><h3>Well Above the League</h3><ul>' + hi.map(line).join('') + '</ul></div><div><h3>Well Below the League</h3><ul>' + lo.map(line).join('') + '</ul></div>';
+        const side = (title, list) => '<div><h3>' + title + '</h3><table class="table"><tbody>' + list.map(line).join('') + '</tbody></table></div>';
+        out.innerHTML = side('Well Above the League', hi) + side('Well Below the League', lo);
       };
       const drawMap = el => {
         const m = SMAPS.find(q => q[0] === mp.m), a = qOf(m[2]), b = qOf(m[3]), rows = META.teams.filter(t => get(a[0])(t) != null && get(b[0])(t) != null);
@@ -3483,7 +3285,9 @@
         svg.attr('aria-label', m[4]);
       };
       const tipFor = ev => { const row = ev.target.closest && ev.target.closest('.syr[data-k]'); if (!row) { hideTip(); return; } const q = qOf(row.dataset.k);
-        showTip(ev, tipBox({ title: q[1], sub: q[3] === 'l' ? 'Fewest first' : 'Most first', rows: pool(q[0]).slice().sort((s, t) => (q[3] === 'l' ? 1 : -1) * (get(q[0])(s) - get(q[0])(t))).map(t => ({ n: esc(t.team), v: fmt(q, get(q[0])(t)), tot: t.club })) })); };
+        const me = get(q[0])(mine), c = me == null ? null : colour(q), p = c ? pctRank(pool(q[0]), mine, get(q[0]), q[3] === 'l') : 0;
+        showTip(ev, tipBox({ title: q[1], sub: q[3] === 'l' ? 'Fewest first' : 'Most first', hero: c ? tipHero(fmt(q, me), { t: c, p }, nthP(rank(q, mine)) + ' of ' + pool(q[0]).length + ' clubs') : '', scale: c ? tipBar(p, c) : '',
+          rows: pool(q[0]).slice().sort((s, t) => (q[3] === 'l' ? 1 : -1) * (get(q[0])(s) - get(q[0])(t))).map(t => ({ n: esc(t.team), v: fmt(q, get(q[0])(t)), tot: t.club })) })); };
       list.addEventListener('mousemove', tipFor); list.addEventListener('click', tipFor); list.addEventListener('mouseleave', hideTip);
       const save = () => store.set(LSK('style'), { who: st.who, m: mp.m });
       const redrawMap = () => { if (map.clientWidth > 60 && map.clientHeight > 60) drawMap(map); };
@@ -3895,7 +3699,7 @@
    to the site's pages, which are redrawn as they are used: new filter groups and scrolling boxes are picked up as they
    appear. */
 (() => {
-  const SCROLLERS = '.sc, .cd-body .stc, .ppl, .ppd, .profgrid, .doc, .war, .mth, .dd-l';
+  const SCROLLERS = '.sc, .cd-body .stc, .ppl, .ppd, .profgrid, .doc, .mth, .dd-l';
   let queued = false;
   const scan = () => {
     queued = false;
@@ -3912,8 +3716,8 @@
   const soon = () => { if (!queued) { queued = true; requestAnimationFrame(scan); } };
   new MutationObserver(soon).observe(document.body, { childList: true, subtree: true });
   addEventListener('resize', soon);
-  /* the sidebar's and menus' wells open from where the pointer is; from the keyboard, from the middle */
-  addEventListener('pointerdown', ev => { const b = ev.target.closest('.keyflat, .dd-i'); if (b) b.style.setProperty('--x', ev.clientX - b.getBoundingClientRect().left + 'px'); }, true);
-  addEventListener('keydown', ev => { const b = ev.target.closest && ev.target.closest('.keyflat, .dd-i'); if (b) b.style.removeProperty('--x'); }, true);
+  /* a menu's well opens from where the pointer is; from the keyboard, from the middle */
+  addEventListener('pointerdown', ev => { const b = ev.target.closest('.dd-i'); if (b) b.style.setProperty('--x', ev.clientX - b.getBoundingClientRect().left + 'px'); }, true);
+  addEventListener('keydown', ev => { const b = ev.target.closest && ev.target.closest('.dd-i'); if (b) b.style.removeProperty('--x'); }, true);
   soon();
 })();
